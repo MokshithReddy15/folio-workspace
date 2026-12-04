@@ -1,0 +1,37 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Folio Workspace
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: os
+    attributes:
+      label: Operating System
+      placeholder: "e.g. Windows 11, Ubuntu 24.04, macOS 15"
+    validations:
+      required: true
+  - type: input
+    id: python_version
+    attributes:
+      label: Python Version
+      placeholder: "e.g. 3.11.9"
+    validations:
+      required: true
+  - type: dropdown
+    id: provider_mode
+    attributes:
+      label: Provider Mode
+      options:
+        - "off"
+        - "ollama"
+        - "openrouter"
+        - "openai"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps & Observed Behavior
+      placeholder: "1. Upload ...\n2. Ask ...\n3. Expected vs actual result"
+    validations:
+      required: true

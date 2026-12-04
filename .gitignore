@@ -1,0 +1,16 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.sqlite
+*.sqlite-*
+*.db
+*.worker.lock
+data/
+.env
+Folio_Test_Run/
+_tmp_eval_report.json/
+STARTER_ISSUES.md
+.pytest_cache/
+.DS_Store
+Thumbs.db

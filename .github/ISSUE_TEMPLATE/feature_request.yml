@@ -1,0 +1,31 @@
+name: Feature Request
+description: Propose an improvement or new capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: os
+    attributes:
+      label: Operating System
+      placeholder: "e.g. Windows 11, Ubuntu 24.04, macOS 15"
+  - type: input
+    id: python_version
+    attributes:
+      label: Python Version
+      placeholder: "e.g. 3.11.9"
+  - type: dropdown
+    id: provider_mode
+    attributes:
+      label: Provider Mode
+      options:
+        - "off"
+        - "ollama"
+        - "openrouter"
+        - "openai"
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Problem & Proposed Solution
+      placeholder: "Describe what you want to solve and how it fits the local-first workflow."
+    validations:
+      required: true

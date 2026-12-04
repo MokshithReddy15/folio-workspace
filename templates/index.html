@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BuddyK-RAG · Academic &amp; Knowledge Workspace</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/icons.js"></script>
+  <script defer src="/static/markdown_math.js"></script>
+  <script defer src="/static/graph.js"></script>
+  <script defer src="/static/source_reader.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+  <aside id="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">◈</span>
+      <span class="brand-name">BuddyK-RAG</span>
+    </div>
+    <label for="workspace">WORKSPACE</label>
+    <div class="switch">
+      <select id="workspace"></select>
+      <button type="button" id="add" title="Create workspace" aria-label="Create workspace">+</button>
+    </div>
+    <nav aria-label="Primary navigation">
+      <button type="button" data-view="chat"><span class="nav-icon" aria-hidden="true">◌</span><span class="nav-label">Chat</span></button>
+      <button type="button" data-view="sources"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Sources</span></button>
+      <button type="button" data-view="graph"><span class="nav-icon" aria-hidden="true">⌘</span><span class="nav-label">Knowledge Graph</span></button>
+      <button type="button" data-view="study"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Study Cards</span></button>
+      <button type="button" data-view="settings"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">Settings</span></button>
+    </nav>
+    <section id="conversations-panel" class="conv-panel" aria-label="Conversations">
+      <div class="conv-header">
+        <span>CONVERSATIONS</span>
+        <button type="button" id="new-chat" title="Start a new conversation">+ New chat</button>
+      </div>
+      <div id="conversation-list" class="conv-list" role="list"></div>
+    </section>
+    <div class="local" id="workspace-status" data-mode="unknown" title="Checking workspace status…">
+      <div class="status-line"><i></i> <span id="status-mode">Checking status…</span></div>
+      <small id="status-db" class="status-db"></small>
+    </div>
+  </aside>
+  <main>
+    <header>
+      <div class="header-crumb">
+        <button type="button" id="sidebar-toggle" class="icon-btn sidebar-toggle-btn" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
+        <span id="crumb"></span><b>/</b><span id="section">Chat</span>
+      </div>
+      <div class="header-actions" id="header-actions">
+        <button type="button" id="toggle-split-graph" class="split-toggle-btn" hidden>⌘ Split graph</button>
+        <button type="button" id="theme-toggle" class="icon-btn theme-toggle-btn" title="Toggle dark/light theme" aria-label="Toggle color theme">☀</button>
+      </div>
+    </header>
+    <div id="content" aria-live="polite"></div>
+  </main>
+  <dialog id="reader" aria-labelledby="rtitle">
+    <div class="dialogbar">
+      <strong id="rtitle"></strong>
+      <button type="button" id="close">Close</button>
+    </div>
+    <small id="rloc"></small>
+    <div id="rbody" class="source-transcript"></div>
+    <details id="raw-passage" hidden><summary>Original extracted text</summary><pre></pre></details>
+    <a id="original">Download original</a>
+  </dialog>
+  <div id="notice" role="status"></div>
+</body>
+</html>
