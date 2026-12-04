@@ -248,11 +248,18 @@ class CourseIngestTests(unittest.TestCase):
 
     def test_ocr_preserves_stderr_and_ps1_error_reporting(self):
         img = Image.new("RGB", (60, 30), "white")
-        fake = subprocess.CompletedProcess(["powershell.exe"], 2, stdout=b"", stderr=b"Windows OCR language pack unavailable\n")
-        with patch.object(ingest.os, "name", "nt"), patch.object(ingest.shutil, "which", return_value=None), patch.object(ingest.subprocess, "run", return_value=fake):
-            with self.assertRaises(ValueError) as ctx:
-                ingest.ocr(img)
-        self.assertIn("Windows OCR language pack unavailable", str(ctx.exception))
+        if os.name == "nt":
+            fake = subprocess.CompletedProcess(["powershell.exe"], 2, stdout=b"", stderr=b"Windows OCR language pack unavailable\n")
+            with patch.object(ingest.subprocess, "run", return_value=fake):
+                with self.assertRaises(ValueError) as ctx:
+                    ingest.ocr(img)
+            self.assertIn("Windows OCR language pack unavailable", str(ctx.exception))
+        else:
+            fake = subprocess.CompletedProcess(["tesseract"], 2, stdout=b"", stderr=b"Tesseract error: failed to init\n")
+            with patch.object(ingest.shutil, "which", return_value="/usr/bin/tesseract"), patch.object(ingest.subprocess, "run", return_value=fake):
+                with self.assertRaises(ValueError) as ctx:
+                    ingest.ocr(img)
+            self.assertIn("Tesseract error", str(ctx.exception))
 
         if os.name == "nt":
             proc = subprocess.run(
