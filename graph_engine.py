@@ -189,15 +189,6 @@ def ensure_graph_schema(conn):
             primary key (w, edge_id)
         )
         """,
-        "create index if not exists idx_kg_node_type on kg_node(w, node_type)",
-        "create index if not exists idx_kg_node_unit on kg_node(w, unit_number)",
-        "create index if not exists idx_kg_node_source on kg_node(w, source_id)",
-        "create index if not exists idx_kg_node_course on kg_node(w, course_key)",
-        "create index if not exists idx_kg_node_parent on kg_node(w, parent_id)",
-        "create index if not exists idx_kg_edge_src on kg_edge(w, src_id)",
-        "create index if not exists idx_kg_edge_dst on kg_edge(w, dst_id)",
-        "create index if not exists idx_kg_edge_rel on kg_edge(w, rel)",
-        "create index if not exists idx_kg_edge_source on kg_edge(w, source_id)",
     ]
     for sql in statements:
         conn.execute(sql)
@@ -234,8 +225,18 @@ def ensure_graph_schema(conn):
             ("meta_json", "text not null default '{}'"),
         ],
     )
-    conn.execute("create index if not exists idx_kg_node_course on kg_node(w, course_key)")
-    conn.execute("create index if not exists idx_kg_node_parent on kg_node(w, parent_id)")
+    for idx_sql in (
+        "create index if not exists idx_kg_node_type on kg_node(w, node_type)",
+        "create index if not exists idx_kg_node_unit on kg_node(w, unit_number)",
+        "create index if not exists idx_kg_node_source on kg_node(w, source_id)",
+        "create index if not exists idx_kg_node_course on kg_node(w, course_key)",
+        "create index if not exists idx_kg_node_parent on kg_node(w, parent_id)",
+        "create index if not exists idx_kg_edge_src on kg_edge(w, src_id)",
+        "create index if not exists idx_kg_edge_dst on kg_edge(w, dst_id)",
+        "create index if not exists idx_kg_edge_rel on kg_edge(w, rel)",
+        "create index if not exists idx_kg_edge_source on kg_edge(w, source_id)",
+    ):
+        conn.execute(idx_sql)
 
 
 def _row_dict(row):
