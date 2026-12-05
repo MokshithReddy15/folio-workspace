@@ -54,7 +54,7 @@ function makeEl(tag) {
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 500 }),
     getContext: () => ({
       setTransform: noop, clearRect: noop, save: noop, restore: noop, translate: noop, scale: noop,
-      beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop, stroke: noop, fill: noop, arc: noop,
+      beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop, stroke: noop, fill: noop, arc: noop, arcTo: noop,
       setLineDash: noop, quadraticCurveTo: noop, fillText: noop, measureText: s => ({ width: String(s).length * 6 }),
     }),
     querySelector: sel => makeEl(sel),
@@ -116,4 +116,19 @@ for (let i = 0; i < 400 && rafQueue.length > 0; i++) {
 }
 assert.equal(rafQueue.length, 0, 'Idle graph must stop scheduling requestAnimationFrame once settled');
 assert.equal(window.__folioGraphLoopStats.rafActive, false);
+
+// Verify keyboard navigation selects nodes and zooms without errors
+const canvasEl = bySel.get('.graph-canvas');
+assert.equal(typeof canvasEl.onkeydown, 'function', 'Canvas keyboard navigation handler must be attached');
+let prevented = false;
+canvasEl.onkeydown({ key: 'ArrowRight', preventDefault: () => { prevented = true; } });
+assert.equal(prevented, true);
+assert.ok(rafQueue.length > 0, 'Keyboard node navigation must schedule redraw frames');
+for (let i = 0; i < 400 && rafQueue.length > 0; i++) {
+  const batch = rafQueue.splice(0, rafQueue.length);
+  simNow += 32;
+  for (const job of batch) job.cb(simNow);
+}
+assert.equal(window.__folioGraphLoopStats.rafActive, false);
+canvasEl.onkeydown({ key: 'Escape', preventDefault: () => {} });
 dispose();

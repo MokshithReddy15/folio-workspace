@@ -49,6 +49,7 @@
         <span id="crumb"></span><b>/</b><span id="section">Chat</span>
       </div>
       <div class="header-actions" id="header-actions">
+        <button type="button" id="auth-logout-btn" class="split-toggle-btn" hidden>Sign out</button>
         <button type="button" id="toggle-split-graph" class="split-toggle-btn" hidden>⌘ Split graph</button>
         <button type="button" id="theme-toggle" class="icon-btn theme-toggle-btn" title="Toggle dark/light theme" aria-label="Toggle color theme">☀</button>
       </div>
@@ -65,6 +66,19 @@
     <details id="raw-passage" hidden><summary>Original extracted text</summary><pre></pre></details>
     <a id="original">Download original</a>
   </dialog>
+  <div id="auth-overlay" class="auth-overlay" hidden>
+    <form id="auth-form" class="auth-card">
+      <h2 id="auth-title">Sign in to Folio</h2>
+      <p class="desc" id="auth-subtitle">Multi-user workspace access is enabled on this server.</p>
+      <label class="field">Username<input id="auth-username" required minlength="3" maxlength="64" autocomplete="username"></label>
+      <label class="field">Password<input id="auth-password" type="password" required minlength="8" maxlength="256" autocomplete="current-password"></label>
+      <p id="auth-error" role="status" class="coverage-warn" hidden></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="submit" id="auth-submit-btn" class="primary">Sign in</button>
+        <button type="button" id="auth-toggle-mode">Need an account? Register</button>
+      </div>
+    </form>
+  </div>
   <div id="notice" role="status"></div>
 </body>
 </html>

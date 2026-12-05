@@ -300,6 +300,43 @@ class CourseIngestTests(unittest.TestCase):
             self.assertIn("coverage", meta)
             self.assertEqual(meta["coverage"]["unit_count"], len(units))
 
+    def test_ocr_diagnostics_two_column_missing_equations_and_windows_folders(self):
+        import app
+        import launch_folio
+
+        diag = ingest.ocr_diagnostics()
+        self.assertIn(diag["active_engine"], ("tesseract", "windows_ocr", "none"))
+        self.assertIn("tesseract_available", diag)
+        self.assertIn("windows_ocr_available", diag)
+
+        # HTTP /api/ocr/diagnostics and cross-platform launcher --diagnostics
+        client = app.app.test_client()
+        http_diag = client.get("/api/ocr/diagnostics")
+        self.assertEqual(http_diag.status_code, 200)
+        self.assertEqual(http_diag.json["active_engine"], diag["active_engine"])
+        self.assertEqual(launch_folio.main(["--diagnostics"]), 0)
+
+        # Two-column flattened scan reorders left column before right column
+        two_col = (
+            "Q1. Define paging and TLB      Q3. Explain Coffman deadlock\n"
+            "in virtual memory systems.     four necessary conditions.\n"
+            "Q2. Compare FIFO and LRU       Q4. Derive Belady anomaly\n"
+            "page replacement policies.     with a three-frame example."
+        )
+        reordered = ingest._decolumnize_text(two_col)
+        self.assertLess(reordered.index("Q2. Compare FIFO"), reordered.index("Q3. Explain Coffman"))
+        self.assertLess(reordered.index("Q3. Explain Coffman"), reordered.index("Q4. Derive Belady"))
+
+        # Missing/garbled math equations emit a diagnostic warning
+        self.assertTrue(ingest._detect_missing_equation_warnings("Compute the limit x =\nnext step"))
+        self.assertTrue(ingest._detect_missing_equation_warnings("Formula f(x) = \ufffd + 1"))
+        self.assertEqual(ingest._detect_missing_equation_warnings("Normal sentence with O(n log n)."), [])
+
+        # Windows folder uploads normalize drive letters, UNC paths, and backslashes without collision
+        self.assertEqual(app.normalize_upload_name(r"C:\Courses\DSA\Unit 1\notes.pdf"), "Courses/DSA/Unit 1/notes.pdf")
+        self.assertEqual(app.normalize_upload_name(r"D:\Courses\OS\Unit 1\notes.pdf"), "Courses/OS/Unit 1/notes.pdf")
+        self.assertEqual(app.normalize_upload_name(r"\\FILESERVER\Shared\CS101\paper.pdf"), "FILESERVER/Shared/CS101/paper.pdf")
+
 
 if __name__ == "__main__":
     unittest.main()

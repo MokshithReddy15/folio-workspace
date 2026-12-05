@@ -3094,3 +3094,37 @@ pre {
 .source-transcript, .passage-reveal .math-inline { white-space: pre-wrap; }
 .source-transcript { line-height: 1.65; overflow-wrap: anywhere; }
 #raw-passage pre { white-space: pre-wrap; }
+
+mark.folio-hl {
+  background: rgba(245, 158, 11, 0.3);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.auth-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(9, 13, 22, 0.86);
+  padding: 24px;
+}
+
+.auth-overlay[hidden] {
+  display: none !important;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 400px;
+  background: var(--bg-panel, #111827);
+  border: 1px solid var(--border, #263147);
+  border-radius: 14px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}

@@ -63,15 +63,19 @@ flowchart LR
 Double-click **`Open_Folio.cmd`** (or **`Open_Folio_Settings.cmd`** to open directly on Settings). It checks Python 3.11+, verifies `requirements.txt`, starts `launch_folio.py`, and opens `http://127.0.0.1:7864/`.
 
 ### macOS / Linux (or Manual `.venv`)
+Run **`./open_folio.sh`** on Linux/macOS (or double-click **`Open_Folio.command`** on macOS), or use `launch_folio.py` directly (`python launch_folio.py --port 7864 --no-browser` or `python launch_folio.py --diagnostics` for OCR engine status):
+
 ```bash
 git clone https://github.com/MokshithReddy15/folio-workspace.git
 cd folio-workspace
 python3 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python app.py
+./open_folio.sh                   # or: python launch_folio.py
 ```
 Open **`http://127.0.0.1:7864/`** in your browser.
+
+To run Folio in opt-in multi-user/shared-hosting mode with accounts, password-hashed sessions, and strict per-user workspace isolation, set `FOLIO_AUTH_ENABLED=1` (and optionally `FOLIO_ALLOWED_HOSTS` / `ATLAS_HOST`).
 
 ### Try Two Sample Records (3-Step Walkthrough)
 1. Open the **Sources** tab and click **Try two sample records** (`Purchasing ledger.csv` and `Maintenance log.md`).

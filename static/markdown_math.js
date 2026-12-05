@@ -583,8 +583,79 @@
     return output + escHtml(text.slice(end));
   }
 
+  function extractHighlightTerms(query) {
+    const raw = String(query || '').match(/[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*/g) || [];
+    const seen = new Set();
+    const out = [];
+    for (const tok of raw) {
+      const cf = tok.toLowerCase();
+      if (cf.length < 2 || seen.has(cf)) continue;
+      seen.add(cf);
+      out.push(tok);
+      if (out.length >= 16) break;
+    }
+    return out.sort((a, b) => b.length - a.length);
+  }
+
+  function highlightRenderedHtml(html, query) {
+    const src = String(html || '');
+    const terms = extractHighlightTerms(query);
+    if (!src || !terms.length) return src;
+    const escaped = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const termRe = new RegExp('(' + escaped.join('|') + ')', 'gi');
+    const tokenRe = /(<\/?[^>]+>)|(&[a-zA-Z0-9#]+;)|([^<&]+)/g;
+    let out = '';
+    const stack = [];
+    let match;
+    while ((match = tokenRe.exec(src)) !== null) {
+      const tag = match[1];
+      const entity = match[2];
+      const text = match[3];
+      if (tag) {
+        out += tag;
+        if (/^<!/.test(tag) || /\/>$/.test(tag)) continue;
+        const closeMatch = tag.match(/^<\/\s*([a-zA-Z0-9]+)/);
+        if (closeMatch) {
+          const tName = closeMatch[1].toLowerCase();
+          for (let i = stack.length - 1; i >= 0; i--) {
+            if (stack[i].name === tName) {
+              stack.splice(i);
+              break;
+            }
+          }
+        } else {
+          const openMatch = tag.match(/^<\s*([a-zA-Z0-9]+)/);
+          if (openMatch) {
+            const tName = openMatch[1].toLowerCase();
+            if (!['br', 'hr', 'img', 'input', 'meta', 'link'].includes(tName)) {
+              const isProtected =
+                /role\s*=\s*["']math["']/i.test(tag) ||
+                /class\s*=\s*["'][^"']*(?:\bmath-inline\b|\bmath-block\b|\bmd-pre\b|\bfolio-hl\b)/i.test(tag) ||
+                tName === 'code' ||
+                tName === 'pre' ||
+                tName === 'mark';
+              stack.push({ name: tName, protected: isProtected || (stack.length ? stack[stack.length - 1].protected : false) });
+            }
+          }
+        }
+      } else if (entity) {
+        out += entity;
+      } else if (text) {
+        const inProtected = stack.length > 0 && stack[stack.length - 1].protected;
+        out += inProtected ? text : text.replace(termRe, '<mark class="folio-hl">$1</mark>');
+      }
+    }
+    return out;
+  }
+
+  function highlightPassage(text, query) {
+    return highlightRenderedHtml(renderPassage(text || ''), query);
+  }
+
   global.FolioMarkdownMath = {
     renderPassage: renderPassage,
+    highlightPassage: highlightPassage,
+    highlightRenderedHtml: highlightRenderedHtml,
     renderRichAnswer: renderRichAnswer,
     wireRichAnswerHandlers: wireRichAnswerHandlers,
     renderLatexInner: renderLatexInner,

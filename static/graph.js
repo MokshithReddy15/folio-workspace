@@ -578,7 +578,7 @@
       </div>
       <div class="graph-workspace ${isCompact ? 'is-compact' : ''}">
         <div class="graph-stage">
-          <div class="graph-minimap-hint">Drag nodes · Scroll to zoom · Click to inspect</div>
+          <div class="graph-minimap-hint">Drag nodes · Scroll/+- to zoom · Arrow/Tab keys to navigate · Click to inspect</div>
           <div class="graph-tools" aria-label="Map controls">
             <button type="button" data-action="out" title="Zoom out" aria-label="Zoom out">${iconSvg('zoom-out') || '&minus;'}</button>
             <button type="button" data-action="in" title="Zoom in" aria-label="Zoom in">${iconSvg('zoom-in') || '+'}</button>
@@ -1831,6 +1831,46 @@
           ensureLoop();
         }
         hideTooltip();
+      }
+    };
+
+    canvas.onkeydown = e => {
+      if (!simNodes.length) return;
+      const ordered = [...simNodes].sort((a, b) => a.node.label.localeCompare(b.node.label) || a.id.localeCompare(b.id));
+      const curIdx = selectedId ? ordered.findIndex(sn => sn.id === selectedId) : -1;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ']') {
+        e.preventDefault();
+        const next = ordered[(curIdx + 1) % ordered.length];
+        if (next) focusNode(next.id);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === '[') {
+        e.preventDefault();
+        const prev = ordered[(curIdx <= 0 ? ordered.length - 1 : curIdx - 1)];
+        if (prev) focusNode(prev.id);
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        zoomAt(1.25);
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        zoomAt(0.8);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        fitCamera(false);
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        if (selectedId) {
+          e.preventDefault();
+          isIsolatedFocus = !isIsolatedFocus;
+          update();
+        }
+      } else if (e.key === 'Escape') {
+        if (selectedId || isFullscreen) {
+          e.preventDefault();
+          if (selectedId) {
+            selectedId = null;
+            isIsolatedFocus = false;
+            update();
+          }
+          if (isFullscreen) toggleFullscreen(false);
+        }
       }
     };
 

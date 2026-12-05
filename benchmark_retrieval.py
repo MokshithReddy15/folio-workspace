@@ -153,6 +153,125 @@ def main():
         assert graph_peak_bytes < 5 * 1024 * 1024, f"Graph peak memory too high: {graph_peak_bytes}"
         assert sec_ms < 500.0 and graph_ms < 500.0, f"Latency exceeded target: sec={sec_ms}, graph={graph_ms}"
 
+        quality = run_academic_quality_benchmark()
+        print(json.dumps(quality, indent=2))
+        assert quality["synonym_recall_at_5"] >= 0.75, f"Synonym recall below threshold: {quality}"
+        assert quality["correct_page_accuracy"] >= 0.75, f"Page accuracy below threshold: {quality}"
+        assert quality["citation_support_rate"] >= 0.75, f"Citation support below threshold: {quality}"
+
+
+def run_academic_quality_benchmark():
+    """Measure synonym recall, exact-page accuracy, and citation support on realistic multi-page course papers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = sqlite3.connect(str(Path(tmp) / "quality.db"))
+        conn.row_factory = sqlite3.Row
+        conn.execute("pragma foreign_keys=on")
+        conn.executescript(
+            """
+            create table work(id integer primary key, name text, approved_only integer default 0);
+            create table source(id integer primary key autoincrement, w integer, name text, hash text, content blob, status text, approved integer default 1, warnings text default '[]', created integer, role text default '', year integer, coverage text default '{}', stage text default 'Ready', doc_type text default '', course_name text default '', unit_number integer, unit_title text default '', summary_tag text default '', topics_json text default '[]', md_path text default '', json_path text default '');
+            create table span(id integer primary key autoincrement, s integer, loc text, body text, vec text, model text);
+            create virtual table idx using fts5(title, body, tokenize='porter unicode61');
+            create table link(id integer primary key, p integer, a text, rel text, b text);
+            insert into work(id, name) values(1, 'Quality Bench');
+            """
+        )
+        rag_engine.ensure_rag_schema(conn)
+        graph_engine.ensure_graph_schema(conn)
+        try:
+            docs = [
+                (
+                    "OS_Memory_Lectures.pdf",
+                    "lecture",
+                    2026,
+                    "unit_ppt",
+                    "Operating Systems",
+                    2,
+                    "Memory Management",
+                    [
+                        ("Page 1", 1, "Overview of virtual address spaces and segmentation tables."),
+                        ("Page 2", 2, "TLB hardware caching and hierarchical page table walks."),
+                        ("Page 3", 3, "Working set model: excessive page fault activity degrades CPU utilization when resident sets thrash."),
+                        ("Page 4", 4, "Belady anomaly happens in FIFO replacement unlike LRU stack algorithms."),
+                    ],
+                ),
+                (
+                    "OS_Concurrency_Notes.pdf",
+                    "lecture",
+                    2026,
+                    "unit_ppt",
+                    "Operating Systems",
+                    1,
+                    "Synchronization",
+                    [
+                        ("Page 1", 1, "Peterson solution and semaphore atomic wait/signal primitives."),
+                        ("Page 2", 2, "Critical section guarantees using mutex locks prevent race conditions."),
+                        ("Page 3", 3, "Coffman four conditions including circular wait cause permanent resource block."),
+                    ],
+                ),
+                (
+                    "DSA_Algorithms_Handout.pdf",
+                    "syllabus",
+                    2026,
+                    "unit_ppt",
+                    "Data Structures",
+                    3,
+                    "Algorithm Design",
+                    [
+                        ("Page 1", 1, "Asymptotic upper bound analysis shows mergesort takes O(n log n) in worst case."),
+                        ("Page 2", 2, "Top down memoization and optimal substructure solve overlapping subproblems cleanly."),
+                        ("Page 3", 3, "Balanced AVL binary search tree maintains O(log n) height invariants."),
+                    ],
+                ),
+            ]
+            for name, role, year, doc_type, course, unit_num, unit_title, pages in docs:
+                sid = conn.execute(
+                    "insert into source(w,name,hash,status,approved,role,year,doc_type,course_name,unit_number,unit_title) values(1,?,?,?,?,?,?,?,?,?,?)",
+                    (name, f"qh_{name}", "Ready", 1, role, year, doc_type, course, unit_num, unit_title),
+                ).lastrowid
+                for loc, pnum, body in pages:
+                    pid = conn.execute(
+                        "insert into span(s,loc,body,doc_type,course_name,unit_number,unit_title,page_num) values(?,?,?,?,?,?,?,?)",
+                        (sid, loc, body, doc_type, course, unit_num, unit_title, pnum),
+                    ).lastrowid
+                    conn.execute("insert into idx(rowid,title,body) values(?,?,?)", (pid, loc, body))
+            conn.commit()
+            graph_engine.rebuild_academic_graph(conn, 1)
+
+            cases = [
+                # (query_with_synonyms, expected_source, expected_page_num)
+                ("What causes paging thrashing?", "OS_Memory_Lectures.pdf", 3),
+                ("Explain mutual exclusion in concurrent code", "OS_Concurrency_Notes.pdf", 2),
+                ("Explain deadlock four conditions", "OS_Concurrency_Notes.pdf", 3),
+                ("What is Big-O runtime of mergesort?", "DSA_Algorithms_Handout.pdf", 1),
+                ("How does dynamic programming handle subproblems?", "DSA_Algorithms_Handout.pdf", 2),
+                ("How does BST height stay balanced?", "DSA_Algorithms_Handout.pdf", 3),
+            ]
+            synonym_hits = 0
+            page_hits = 0
+            citation_supported = 0
+            for query, exp_src, exp_page in cases:
+                res = rag_engine.hybrid_retrieve(conn, 1, query, limit=5)
+                refs = res["refs"]
+                matched_src = any(r["name"] == exp_src for r in refs)
+                matched_page = any(r["name"] == exp_src and r.get("page_num") == exp_page for r in refs)
+                if matched_src:
+                    synonym_hits += 1
+                if matched_page:
+                    page_hits += 1
+                if refs and refs[0]["name"] == exp_src and refs[0].get("page_num") == exp_page:
+                    citation_supported += 1
+
+            total = len(cases)
+            return {
+                "quality_cases": total,
+                "synonym_recall_at_5": round(synonym_hits / total, 4),
+                "correct_page_accuracy": round(page_hits / total, 4),
+                "citation_support_rate": round(citation_supported / total, 4),
+            }
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     main()
