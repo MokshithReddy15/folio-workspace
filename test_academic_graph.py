@@ -948,6 +948,21 @@ class AcademicGraphTests(unittest.TestCase):
         self.assertTrue(any(item["s"] == dsa_notes_sid for item in ctx_dsa))
         self.assertFalse(any("OS_" in item["name"] for item in ctx_dsa))
 
+    def test_legacy_kg_schema_migrates_without_missing_course_key_error(self):
+        legacy = sqlite3.connect(":memory:")
+        self.addCleanup(legacy.close)
+        legacy.executescript(
+            """
+            create table kg_node(w integer not null, node_id text not null, label text not null, node_type text not null, color text not null, primary key(w, node_id));
+            create table kg_edge(w integer not null, edge_id text not null, src_id text not null, dst_id text not null, rel text not null, primary key(w, edge_id));
+            """
+        )
+        graph_engine.ensure_graph_schema(legacy)
+        node_cols = {r[1] for r in legacy.execute("pragma table_info(kg_node)")}
+        edge_cols = {r[1] for r in legacy.execute("pragma table_info(kg_edge)")}
+        self.assertTrue({"course_key", "unit_key", "parent_id"}.issubset(node_cols))
+        self.assertTrue({"course_key", "is_inferred"}.issubset(edge_cols))
+
 
 if __name__ == "__main__":
     unittest.main()
