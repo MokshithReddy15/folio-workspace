@@ -128,38 +128,39 @@ class WorkspaceTests(unittest.TestCase):
         passage = self.call("GET", f"w/1/evidence/{hits[0]['id']}").json["body"]
         self.assertEqual(passage.casefold().count("annual inspection appendix"), 1)
         self.assertIn("742", passage)
-        with patch("ingest.ocr", side_effect=ValueError("test OCR unavailable")):
-            issues = []
-            self.assertEqual(list(extract("appendix.pdf",data.getvalue(),issues)),[("Page 1","Annual inspection appendix")])
-            self.assertIn("test OCR unavailable",str(issues))
+        with patch.dict(os.environ, {"FOLIO_USE_LITEPARSE": "0"}):
+            with patch("ingest.ocr", side_effect=ValueError("test OCR unavailable")):
+                issues = []
+                self.assertEqual(list(extract("appendix.pdf",data.getvalue(),issues)),[("Page 1","Annual inspection appendix")])
+                self.assertIn("test OCR unavailable",str(issues))
 
-        with patch("ingest.ocr", side_effect=ValueError("legacy OCR unavailable")):
-            self.upload("existing.pdf",data.getvalue())
-        old=next(r for r in self.ask("inspection") if r["name"]=="existing.pdf")
-        route=f"w/1/source/{old['s']}"
-        evidence=f"w/1/evidence/{old['id']}"
-        self.call("POST",evidence+"/links",json={"subject":"Appendix","relation":"documents","object":"inspection"})
-        def refresh():
-            self.assertEqual(self.call("PATCH",route,json={"refresh_ocr":True}).status_code,200)
-        def state():
-            return next(s for s in self.call("GET","w/1/sources").json if s["id"]==old["s"])
-        refresh()
-        refresh()
-        with patch("ingest.ocr",side_effect=ValueError("offline")):
+            with patch("ingest.ocr", side_effect=ValueError("legacy OCR unavailable")):
+                self.upload("existing.pdf",data.getvalue())
+            old=next(r for r in self.ask("inspection") if r["name"]=="existing.pdf")
+            route=f"w/1/source/{old['s']}"
+            evidence=f"w/1/evidence/{old['id']}"
+            self.call("POST",evidence+"/links",json={"subject":"Appendix","relation":"documents","object":"inspection"})
+            def refresh():
+                self.assertEqual(self.call("PATCH",route,json={"refresh_ocr":True}).status_code,200)
+            def state():
+                return next(s for s in self.call("GET","w/1/sources").json if s["id"]==old["s"])
+            refresh()
+            refresh()
+            with patch("ingest.ocr",side_effect=ValueError("offline")):
+                self.assertTrue(service.process_one())
+            self.assertEqual(state()["refresh_state"],"Failed")
+            self.assertEqual(state()["spans"],1)
+            self.assertFalse(service.process_one())
+            refresh()
+            self.assertEqual(self.call("GET",evidence).status_code,200)
             self.assertTrue(service.process_one())
-        self.assertEqual(state()["refresh_state"],"Failed")
-        self.assertEqual(state()["spans"],1)
-        self.assertFalse(service.process_one())
-        refresh()
-        self.assertEqual(self.call("GET",evidence).status_code,200)
-        self.assertTrue(service.process_one())
-        self.assertEqual(state()["refresh_state"],"Complete")
-        self.assertEqual(state()["spans"],2)
-        self.assertIn("existing.pdf",[r["name"] for r in self.ask("TOPAZ")])
-        self.assertIn("Reviewed",str(self.call("GET",evidence+"/links").json))
-        refresh()
-        self.assertTrue(service.process_one())
-        self.assertEqual(state()["spans"],2)
+            self.assertEqual(state()["refresh_state"],"Complete")
+            self.assertEqual(state()["spans"],2)
+            self.assertIn("existing.pdf",[r["name"] for r in self.ask("TOPAZ")])
+            self.assertIn("Reviewed",str(self.call("GET",evidence+"/links").json))
+            refresh()
+            self.assertTrue(service.process_one())
+            self.assertEqual(state()["spans"],2)
 
     def test_document_formats(self):
         parts={

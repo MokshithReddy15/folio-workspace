@@ -106,7 +106,19 @@ def ocr_diagnostics():
             tess_version = ""
     ps_script = Path(__file__).with_name("ocr.ps1")
     win_ocr_available = bool(os.name == "nt" and ps_script.is_file())
-    if tess_path:
+    liteparse_installed = False
+    ocria_ready = False
+    flag = os.getenv("FOLIO_USE_LITEPARSE", "").strip().lower()
+    try:
+        lp_mod = importlib.import_module("liteparse")
+        liteparse_installed = getattr(lp_mod, "LiteParse", None) is not None
+        if liteparse_installed and flag not in {"0", "false", "no", "off"}:
+            ocria_ready = _ocria_nano_available(lp_mod, force=(flag in {"1", "true", "yes", "on"}))
+    except ImportError:
+        pass
+    if ocria_ready:
+        active = "liteparse-ocria-nano"
+    elif tess_path:
         active = "tesseract"
     elif win_ocr_available:
         active = "windows_ocr"
@@ -114,6 +126,8 @@ def ocr_diagnostics():
         active = "none"
     return {
         "platform": sys.platform,
+        "liteparse_available": liteparse_installed,
+        "ocria_nano_available": ocria_ready,
         "tesseract_available": bool(tess_path),
         "tesseract_path": tess_path,
         "tesseract_version": tess_version,
@@ -781,6 +795,12 @@ def _ocria_nano_available(liteparse_mod, force=False):
     candidate_dirs = [
         os.getenv("LITEPARSE_MODELS_DIR", ""),
         os.getenv("OCRIA_MODEL_DIR", ""),
+        str(Path(os.getenv("LOCALAPPDATA", "")) / "liteparse") if os.getenv("LOCALAPPDATA") else "",
+        str(Path(os.getenv("APPDATA", "")) / "liteparse") if os.getenv("APPDATA") else "",
+        str(Path.home() / "AppData" / "Local" / "liteparse"),
+        str(Path(os.getenv("XDG_DATA_HOME", "")) / "liteparse") if os.getenv("XDG_DATA_HOME") else "",
+        str(Path.home() / ".local" / "share" / "liteparse"),
+        str(Path.home() / "Library" / "Application Support" / "liteparse"),
         str(Path.home() / ".liteparse"),
         str(Path.home() / ".cache" / "liteparse"),
         str(Path.home() / ".cache" / "ocria"),
