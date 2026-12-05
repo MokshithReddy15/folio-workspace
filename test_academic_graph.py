@@ -251,12 +251,26 @@ class AcademicGraphTests(unittest.TestCase):
             for node in matching:
                 self.assertEqual(node["color"], expected_color)
 
-        # Unit 1 Standard Path: Unit 1 -> Unit1_Slides.pptx -> Unit1_Practice.md -> PQ -> PYQ_2025.pdf -> PYQ Q1
+        # Unit 1 Standard Path: Course Unit 1 -> Unit1_Slides.pptx -> Unit1_Practice.md -> PQ -> PYQ_2025.pdf -> PYQ Q1
         self.assertTrue(
-            any(e["rel"] == "has_unit" and e["a_type"] == "course_handout" and e["b_id"] == "unit:1" for e in edges)
+            any(
+                e["rel"] == "has_unit"
+                and e["a_type"] == "course_handout"
+                and e["b_type"] == "unit"
+                and e["b_id"].startswith("unit:")
+                and e["b_id"].endswith(":1")
+                for e in edges
+            )
         )
         self.assertTrue(
-            any(e["rel"] == "taught_in" and e["a_id"] == "unit:1" and e["b"] == "Unit1_Slides.pptx" for e in edges)
+            any(
+                e["rel"] == "taught_in"
+                and e["a_type"] == "unit"
+                and e["a_id"].startswith("unit:")
+                and e["a_id"].endswith(":1")
+                and e["b"] == "Unit1_Slides.pptx"
+                for e in edges
+            )
         )
         self.assertTrue(
             any(
@@ -299,11 +313,13 @@ class AcademicGraphTests(unittest.TestCase):
                 for e in edges
             )
         )
-        # Unit 3 Fallback Path (no PPT, no Practice Questions): Unit 3 -> direct_pyq_fallback -> PYQ_2024.pdf
+        # Unit 3 Fallback Path (no PPT, no Practice Questions): Course Unit 3 -> direct_pyq_fallback -> PYQ_2024.pdf
         self.assertTrue(
             any(
                 e["rel"] == "direct_pyq_fallback"
-                and e["a_id"] == "unit:3"
+                and e["a_type"] == "unit"
+                and e["a_id"].startswith("unit:")
+                and e["a_id"].endswith(":3")
                 and e["b"] == "PYQ_2024.pdf"
                 and e["unit_number"] == 3
                 for e in edges
@@ -495,7 +511,9 @@ class AcademicGraphTests(unittest.TestCase):
         self.assertTrue(
             any(
                 e["rel"] == "taught_in"
-                and e["a_id"] == "unit:3"
+                and e["a_type"] == "unit"
+                and e["a_id"].startswith("unit:")
+                and e["a_id"].endswith(":3")
                 and e["b"] == "DP_Lecture_Slides.pptx"
                 for e in p1["edges"]
             )
@@ -782,6 +800,153 @@ class AcademicGraphTests(unittest.TestCase):
         out = graph_engine.get_graph_payload(self.conn, 1)
         self.assertEqual(out["stats"]["pending_count"], 0)
         self.assertEqual(len(out["edges"]), 1)
+
+    def test_multicourse_unit_collision_isolation_and_dsa_q23a_traversal(self):
+        import rag_engine
+
+        # Two courses (OS and DSA) in the SAME workspace, both with Unit 1 and overlapping topic names.
+        _add_source(
+            self.conn,
+            w=1,
+            name="OS_Course_Handout.md",
+            role="syllabus",
+            spans=[
+                {
+                    "loc": "Unit 1",
+                    "doc_type": "course_handout",
+                    "course_name": "Operating Systems",
+                    "unit_number": 1,
+                    "unit_title": "Process Synchronization",
+                    "body": "# Operating Systems\nUnit 1: Process Synchronization\nTopics: Deadlocks, Mutex, Scheduling\n",
+                }
+            ],
+        )
+        _add_source(
+            self.conn,
+            w=1,
+            name="OS_Unit1_Notes.md",
+            role="lecture",
+            spans=[
+                {
+                    "loc": "Page 4",
+                    "doc_type": "unit_ppt",
+                    "course_name": "Operating Systems",
+                    "unit_number": 1,
+                    "unit_title": "Process Synchronization",
+                    "topics": ["Deadlocks", "Scheduling"],
+                    "body": "OS Unit 1 Notes: Coffman conditions and mutex scheduling.",
+                }
+            ],
+        )
+        _add_source(
+            self.conn,
+            w=1,
+            name="DSA_Course_Handout.md",
+            role="syllabus",
+            spans=[
+                {
+                    "loc": "Unit 1",
+                    "doc_type": "course_handout",
+                    "course_name": "Data Structures and Algorithms",
+                    "unit_number": 1,
+                    "unit_title": "Algorithm Design and DP",
+                    "body": "# Data Structures and Algorithms\nUnit 1: Algorithm Design and DP\nTopics: Dynamic Programming, Scheduling, Optimal Substructure\n",
+                }
+            ],
+        )
+        dsa_notes_sid, (dsa_note_pid,) = _add_source(
+            self.conn,
+            w=1,
+            name="DSA_Unit1_Notes.md",
+            role="lecture",
+            spans=[
+                {
+                    "loc": "Page 12",
+                    "doc_type": "unit_ppt",
+                    "course_name": "Data Structures and Algorithms",
+                    "unit_number": 1,
+                    "unit_title": "Algorithm Design and DP",
+                    "topics": ["Dynamic Programming", "Optimal Substructure"],
+                    "body": "DSA Unit 1 Notes: Dynamic Programming solves overlapping subproblems via memoization.",
+                }
+            ],
+        )
+        dsa_pyq_sid, (dsa_q23_pid,) = _add_source(
+            self.conn,
+            w=1,
+            name="DSA_May_2026_Paper.pdf",
+            role="exam",
+            year=2026,
+            spans=[
+                {
+                    "loc": "Page 2",
+                    "doc_type": "pyq",
+                    "course_name": "Data Structures and Algorithms",
+                    "unit_number": 1,
+                    "topics": ["Dynamic Programming"],
+                    "body": "Q23(a): Explain Dynamic Programming and optimal substructure with an example.",
+                }
+            ],
+        )
+        graph_engine.rebuild_academic_graph(self.conn, 1)
+
+        unit_rows = self.conn.execute(
+            "select node_id, course_key, unit_number, unit_title from kg_node where w=1 and node_type='unit' order by node_id"
+        ).fetchall()
+        self.assertEqual(len(unit_rows), 2)
+        self.assertEqual(len({r["node_id"] for r in unit_rows}), 2)
+        self.assertEqual(len({r["course_key"] for r in unit_rows}), 2)
+
+        # Cross-course isolation: no edge may bridge Operating Systems and DSA sources/units
+        cross_edges = self.conn.execute(
+            "select e.edge_id, a.course_key as ca, b.course_key as cb "
+            "from kg_edge e "
+            "join kg_node a on a.w=e.w and a.node_id=e.src_id "
+            "join kg_node b on b.w=e.w and b.node_id=e.dst_id "
+            "where e.w=1 and a.course_key<>'' and b.course_key<>'' and a.course_key<>b.course_key"
+        ).fetchall()
+        self.assertEqual(cross_edges, [])
+
+        # Ask the concrete DSA May 2026 Q23(a) question and verify graph_status + course isolation
+        rag_engine.ensure_rag_schema(self.conn)
+        for col, ddl in (
+            ("doc_type", "text not null default ''"),
+            ("course_name", "text not null default ''"),
+            ("unit_number", "integer"),
+            ("unit_title", "text not null default ''"),
+            ("summary_tag", "text not null default ''"),
+            ("topics_json", "text not null default '[]'"),
+        ):
+            self.conn.execute(f"alter table source add column {col} {ddl}")
+        self.conn.execute("update source set course_name='Operating Systems' where name like 'OS_%'")
+        self.conn.execute("update source set course_name='Data Structures and Algorithms' where name like 'DSA_%'")
+        self.conn.execute("create virtual table if not exists idx using fts5(title, body, tokenize='porter unicode61')")
+        self.conn.execute("insert into idx(rowid, title, body) select id, loc, body from span")
+        ret = rag_engine.hybrid_retrieve(
+            self.conn,
+            1,
+            "Explain Q23(a) from my May 2026 DSA paper using my notes",
+            scope={"source_id": dsa_pyq_sid, "span_id": dsa_q23_pid},
+            limit=6,
+        )
+        self.assertEqual(ret["graph_status"], "ok")
+        self.assertEqual(ret["graph_error"], "")
+        self.assertTrue(ret["graph_context"])
+        for g in ret["graph_context"]:
+            self.assertNotIn("OS_", g["name"])
+        for ref in ret["refs"]:
+            self.assertNotIn("OS_", ref["name"])
+
+        # Unscoped DSA query with overlapping term "Scheduling" stays inside DSA notes + DSA Q23(a)
+        ctx_dsa = graph_engine.get_graph_context_for_rag(
+            self.conn,
+            1,
+            topics=["Dynamic Programming", "Scheduling"],
+            source_ids=[dsa_pyq_sid],
+            query_text="Q23(a) May 2026 DSA paper Dynamic Programming",
+        )
+        self.assertTrue(any(item["s"] == dsa_notes_sid for item in ctx_dsa))
+        self.assertFalse(any("OS_" in item["name"] for item in ctx_dsa))
 
 
 if __name__ == "__main__":

@@ -146,4 +146,7 @@ def list_section(c, w, policy, q, scope):
         return "Which paper should I use? " + ", ".join(row["name"] for row in papers[:12]), []
     paper = papers[0]
     rows = c.execute("select " + FIELDS + JOIN + "where p.s=? order by p.id", (paper["id"],))
-    return enumerate_paper(rows, next(iter(parts)), paper["warnings"] or "")
+    try:
+        return enumerate_paper(rows, next(iter(parts)), paper["warnings"] or "")
+    finally:
+        rows.close()

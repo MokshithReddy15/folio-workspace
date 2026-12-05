@@ -91,3 +91,80 @@ class ReliabilityTests(unittest.TestCase):
         with worker_lock(app.DB):
             pass
 
+    def test_client_request_id_idempotent_disconnect_and_simultaneous_retries(self):
+        import threading
+        import uuid
+
+        req_id = f"req-{uuid.uuid4()}"
+        calls = 0
+
+        def fake_stream(_messages):
+            nonlocal calls
+            calls += 1
+            yield "Cached single answer."
+
+        with (
+            patch.object(app.chat_provider, "configuration", return_value=("ollama", "mock")),
+            patch.object(app.chat_provider, "stream_generate", side_effect=fake_stream),
+            patch.object(app.chat_provider, "resolved_model", return_value="mock"),
+        ):
+            # Initial streamed turn commits a fresh conversation + message
+            r1 = self.client.post(
+                "/api/w/1/chat/stream",
+                headers=self.headers,
+                json={"question": "hello idempotent world", "mode": "general", "client_request_id": req_id},
+            )
+            self.assertEqual(r1.status_code, 200)
+            body1 = r1.get_data(as_text=True)
+            self.assertIn("event: done", body1)
+
+            # Retry after disconnect (even without conversation_id!) must replay without re-inserting or regenerating
+            r2 = self.client.post(
+                "/api/w/1/chat/stream",
+                headers=self.headers,
+                json={"question": "hello idempotent world", "mode": "general", "client_request_id": req_id},
+            )
+            self.assertEqual(r2.status_code, 200)
+            body2 = r2.get_data(as_text=True)
+            self.assertIn("Cached single answer.", body2)
+            self.assertEqual(calls, 1)
+
+        with app.db() as c:
+            msgs = c.execute(
+                "select id, conversation_id from message where w=1 and client_request_id=?",
+                (req_id,),
+            ).fetchall()
+            convs = c.execute("select id from conversation where w=1").fetchall()
+            self.assertEqual(len(msgs), 1)
+            self.assertEqual(len(convs), 1)
+
+        # Simultaneous concurrent retries with a shared client_request_id must commit strictly once
+        conc_id = f"conc-{uuid.uuid4()}"
+        statuses = []
+        barrier = threading.Barrier(2)
+
+        def worker():
+            client = app.app.test_client()
+            barrier.wait(timeout=5)
+            resp = client.post(
+                "/api/w/1/chat/stream",
+                headers=self.headers,
+                json={"question": "write hello world in python", "mode": "auto", "client_request_id": conc_id},
+            )
+            statuses.append(resp.status_code)
+            _ = resp.get_data(as_text=True)
+
+        t1 = threading.Thread(target=worker)
+        t2 = threading.Thread(target=worker)
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        self.assertEqual(statuses, [200, 200])
+        with app.db() as c:
+            count = c.execute(
+                "select count(*) from message where w=1 and client_request_id=?",
+                (conc_id,),
+            ).fetchone()[0]
+            self.assertEqual(count, 1)
+

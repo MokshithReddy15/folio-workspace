@@ -583,12 +583,17 @@ function buildExpandableCitationCard(r, num, isCandidate = false) {
   const topics = Array.isArray(r.topics) ? r.topics : parseList(r.topics);
   const sup = r.superseded ? '<span class="superseded-note">(superseded)</span>' : '';
   const pillCls = isCandidate ? 'candidate-chip' : 'cite';
+  const inferredBadge = r.is_inferred ? '<span class="cite-mini-pill inferred-pill" title="Connected via inferred topic link">Inferred link</span>' : '';
+  const pathText = Array.isArray(r.path_steps) && r.path_steps.length
+    ? r.path_steps.map(step => [step.src || step.a || '', step.rel || '', step.dst || step.b || ''].filter(Boolean).join(' → ')).join(' | ')
+    : '';
 
   return '<div class="cite-card citation-card' + (isCandidate ? ' is-candidate' : '') + '" data-cite-num="' + num + '">' +
     '<div class="cite-pill-row">' +
       '<button type="button" class="' + pillCls + '" data-e="' + esc(r.id) + '">' + dIcon + ' <span>[' + num + '] ' + esc(r.name) + (r.loc ? ' · ' + esc(r.loc) : '') + sup + '</span></button>' +
       (docTypeLabel ? '<span class="cite-mini-pill doc-type-pill">' + esc(docTypeLabel) + '</span>' : '') +
       (unitText ? '<span class="cite-mini-pill unit-pill">Unit ' + esc(r.unit_number) + '</span>' : '') +
+      inferredBadge +
       '<button type="button" class="cite-expand-btn" data-toggle-cite="' + num + '" aria-expanded="false"><span>Details</span> ' + icon('chevron-down') + '</button>' +
     '</div>' +
     '<div class="cite-detail" hidden>' +
@@ -599,6 +604,7 @@ function buildExpandableCitationCard(r, num, isCandidate = false) {
         (pageText || r.loc ? '<div><strong>Location:</strong> ' + esc([pageText, r.loc].filter(Boolean).join(' · ')) + '</div>' : '') +
       '</div>' +
       (r.retrieved_by?.length ? '<div class="cite-summary-tag">Found by ' + esc(r.retrieved_by.map(x => x.replaceAll('_', ' ')).join(', ')) + '</div>' : '') +
+      (pathText ? '<div class="cite-summary-tag"><strong>Graph path:</strong> ' + esc(pathText) + (r.is_inferred ? ' <em>(inferred)</em>' : '') + '</div>' : '') +
       (r.graph_reason ? '<div class="cite-summary-tag">' + esc(r.graph_reason) + '</div>' : '') +
       (r.summary_tag ? '<div class="cite-summary-tag"><strong>Summary tag:</strong> ' + esc(r.summary_tag) + '</div>' : '') +
       (topics.length ? '<div class="cite-topics">' + topics.map(t => '<span class="cite-topic-tag">' + esc(t) + '</span>').join('') + '</div>' : '') +
@@ -656,6 +662,9 @@ function article(m) {
   const modeLine = esc(m.mode || 'Chat') + (m.resolved_model ? ' · ' + esc(m.resolved_model) : '');
   const reasonLabel = formatReason(m.reason, m.mode);
   const reasonHtml = reasonLabel ? '<span class="msg-reason">' + esc(reasonLabel) + '</span>' : '';
+  const graphWarnHtml = m.graph_status === 'fallback_error'
+    ? '<span class="msg-reason msg-warn" title="' + esc(m.graph_error || 'Graph retrieval failed') + '">Graph fallback (text only)</span>'
+    : '';
   const scopeObj = parseObject(m.scope);
   const scopeLabel = formatScopeLabel(scopeObj);
   const scopeHtml = scopeLabel ? '<span class="msg-scope-badge">Scoped: ' + esc(scopeLabel) + '</span>' : '';
@@ -678,6 +687,7 @@ function article(m) {
       scopeHtml +
       '<small>' + modeLine + '</small>' +
       reasonHtml +
+      graphWarnHtml +
     '</div>' +
     '<div class="answer">' + renderRichBody(m.answer || '') + '</div>' +
     graphRowsHtml +
@@ -1060,7 +1070,10 @@ async function sendChatWithStreaming(q, viewTicket) {
   turnsWrap?.append(liveArticle);
   liveArticle.scrollIntoView({ block: 'end', behavior: 'smooth' });
 
-  const payload = { question: q, mode: $('#chat-mode').value };
+  const clientRequestId = (window.crypto && typeof window.crypto.randomUUID === 'function')
+    ? window.crypto.randomUUID()
+    : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10));
+  const payload = { question: q, mode: $('#chat-mode').value, client_request_id: clientRequestId };
   if (activeConvId) payload.conversation_id = activeConvId;
   if (activeScope && !['general', 'graph'].includes(payload.mode)) payload.scope = activeScope;
 
@@ -1139,6 +1152,8 @@ async function sendChatWithStreaming(q, viewTicket) {
           if (Array.isArray(d.candidates)) liveMsg.candidates = d.candidates;
           if (Array.isArray(d.graph_rows)) liveMsg.graph_rows = d.graph_rows;
           if (d.reason) liveMsg.reason = d.reason;
+          if (d.graph_status) liveMsg.graph_status = d.graph_status;
+          if (d.graph_error) liveMsg.graph_error = d.graph_error;
 
           const intentInfo = intentLabelInfo(liveMsg.intent, liveMsg.mode);
           const intentBadge = liveArticle.querySelector('[data-live-intent]');

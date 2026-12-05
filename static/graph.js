@@ -105,6 +105,9 @@
         topics,
         preview: n.preview ? String(n.preview) : '',
         is_center: Boolean(n.is_center || type === 'course_handout'),
+        course_key: n.course_key || metaObj?.course_key || '',
+        unit_key: n.unit_key || metaObj?.unit_key || '',
+        parent_id: n.parent_id || metaObj?.parent_id || '',
         meta: metaObj,
       });
     }
@@ -141,6 +144,9 @@
           topics: [],
           preview: '',
           is_center: aType === 'course_handout',
+          course_key: row.course_key ? String(row.course_key) : '',
+          unit_key: '',
+          parent_id: '',
           meta: {},
         });
       }
@@ -162,6 +168,9 @@
           topics: [],
           preview: '',
           is_center: bType === 'course_handout',
+          course_key: row.course_key ? String(row.course_key) : '',
+          unit_key: '',
+          parent_id: '',
           meta: {},
         });
       }
@@ -169,7 +178,8 @@
       const rel = String(row.rel || '');
       const edgeMeta = safeParseJson(row.meta ?? row.meta_json, {});
       const sharedTopics = normalizeTopics(row.shared_topics ?? edgeMeta?.shared_topics);
-      const style = row.style === 'dashed' || rel === 'shares_topic' ? 'dashed' : 'solid';
+      const isInferred = Boolean(row.is_inferred ?? edgeMeta?.is_inferred ?? rel === 'shares_topic');
+      const style = row.style === 'dashed' || rel === 'shares_topic' || isInferred ? 'dashed' : 'solid';
 
       return {
         ...row,
@@ -182,6 +192,8 @@
         bType,
         rel,
         style,
+        course_key: row.course_key || edgeMeta?.course_key || '',
+        is_inferred: isInferred,
         shared_topics: sharedTopics,
         evidence: row.evidence ?? row.evidence_span_id ?? null,
         s: row.s ?? row.source_id ?? null,
@@ -212,50 +224,64 @@
     const targets = new Map();
 
     if (hasAcademic && nodeMap) {
-      const inferredUnit = new Map();
-      for (const id of nodeIds) {
-        const n = nodeMap.get(id);
-        if (n && n.unit_number !== null && n.unit_number !== undefined) {
-          inferredUnit.set(id, n.unit_number);
-        }
-      }
-      for (let pass = 0; pass < 4; pass++) {
-        for (const e of edges) {
-          if (e.style === 'dashed') continue;
-          const uA = inferredUnit.get(e.aId), uB = inferredUnit.get(e.bId);
-          const nA = nodeMap.get(e.aId), nB = nodeMap.get(e.bId);
-          if (uA !== undefined && uB === undefined && nB?.type !== 'course_handout' && nB?.type !== 'pending_cluster') {
-            inferredUnit.set(e.bId, uA);
-          } else if (uB !== undefined && uA === undefined && nA?.type !== 'course_handout' && nA?.type !== 'pending_cluster') {
-            inferredUnit.set(e.aId, uB);
+      // Assign layout sectors from explicit structural attributes (unit_key / course_key / parent_id)
+      // rather than propagating unit numbers across arbitrary edges.
+      function resolveStructuralSector(id) {
+        const seen = new Set();
+        let cur = nodeMap.get(id);
+        let depth = 0;
+        while (cur && depth < 4) {
+          if (cur.unit_key) return String(cur.unit_key);
+          if (cur.unit_number !== null && cur.unit_number !== undefined) {
+            const cPrefix = cur.course_key ? String(cur.course_key) + ':' : '';
+            return cPrefix + 'u:' + String(cur.unit_number);
           }
+          const pid = cur.parent_id;
+          if (!pid || seen.has(pid) || !nodeMap.has(pid)) break;
+          seen.add(pid);
+          cur = nodeMap.get(pid);
+          depth += 1;
         }
+        return 'none';
       }
 
-      const units = [...new Set([...inferredUnit.values()].filter(u => u !== null && u !== undefined))].sort((a, b) => a - b);
-      const unitAngles = new Map();
-      units.forEach((u, idx) => {
-        unitAngles.set(u, (idx / Math.max(1, units.length)) * Math.PI * 2 - Math.PI / 2);
+      const nodeSector = new Map();
+      for (const id of nodeIds) {
+        nodeSector.set(id, resolveStructuralSector(id));
+      }
+
+      const sectors = [...new Set([...nodeSector.values()].filter(s => s && s !== 'none'))].sort((a, b) => {
+        const na = Number((a.match(/(?:^|:)u:(\d+)$/) || [])[1] ?? NaN);
+        const nb = Number((b.match(/(?:^|:)u:(\d+)$/) || [])[1] ?? NaN);
+        const ca = a.includes(':u:') ? a.split(':u:')[0] : '';
+        const cb = b.includes(':u:') ? b.split(':u:')[0] : '';
+        if (ca !== cb) return ca.localeCompare(cb);
+        if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+        return a.localeCompare(b);
+      });
+      const sectorAngles = new Map();
+      sectors.forEach((sec, idx) => {
+        sectorAngles.set(sec, (idx / Math.max(1, sectors.length)) * Math.PI * 2 - Math.PI / 2);
       });
 
       const buckets = new Map();
       for (const id of nodeIds) {
         const n = nodeMap.get(id) || { type: 'entity', is_center: false };
         const tier = n.is_center ? 0 : nodeMeta(n.type).tier;
-        const unit = inferredUnit.has(id) ? inferredUnit.get(id) : 'none';
-        const key = unit + ':' + tier;
+        const sec = nodeSector.get(id) || 'none';
+        const key = sec + '|' + tier;
         if (!buckets.has(key)) buckets.set(key, []);
         buckets.get(key).push(id);
       }
 
       const tierRadii = [0, 155, 265, 360, 445, 520, 585, 540];
-      const wedgeWidth = (Math.PI * 1.72) / Math.max(2, units.length || 4);
+      const wedgeWidth = (Math.PI * 1.72) / Math.max(2, sectors.length || 4);
 
       nodeIds.forEach((id, i) => {
         const n = nodeMap.get(id) || { type: 'entity', is_center: false };
         const tier = n.is_center ? 0 : nodeMeta(n.type).tier;
-        const unit = inferredUnit.has(id) ? inferredUnit.get(id) : 'none';
-        const key = unit + ':' + tier;
+        const sec = nodeSector.get(id) || 'none';
+        const key = sec + '|' + tier;
         const siblings = buckets.get(key) || [id];
         const sibIdx = siblings.indexOf(id);
         const sibCount = siblings.length;
@@ -264,7 +290,7 @@
         if (tier === 0) {
           x = cx + (sibCount > 1 ? (sibIdx - (sibCount - 1) / 2) * 84 : 0);
           y = cy;
-        } else if (n.type === 'pending_cluster' || unit === 'none') {
+        } else if (n.type === 'pending_cluster' || sec === 'none') {
           const baseAngle = n.type === 'pending_cluster'
             ? Math.PI * 0.78
             : Math.PI * 0.78 + ((sibIdx + 1) / (sibCount + 1) - 0.5) * 0.95;
@@ -272,7 +298,7 @@
           x = cx + r * 1.15 * Math.cos(baseAngle);
           y = cy + r * 0.95 * Math.sin(baseAngle);
         } else {
-          const baseAngle = unitAngles.get(unit) ?? ((i / count) * Math.PI * 2);
+          const baseAngle = sectorAngles.get(sec) ?? ((i / count) * Math.PI * 2);
           const spread = sibCount > 1
             ? ((sibIdx / (sibCount - 1)) - 0.5) * Math.min(wedgeWidth, 0.34 * (sibCount - 1))
             : 0;
@@ -602,6 +628,7 @@
     let physicsEnergy = 1.0;
     let lastSimTime = performance.now();
     let rafId = null;
+    let framesRendered = 0;
 
     // Pointer interaction state
     let pointerState = null; // { mode: 'pan'|'node', pointerId, nodeSim?, startX, startY, lastX, lastY, moved }
@@ -681,6 +708,7 @@
         canvas.height = targetH;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ensureLoop();
     }
 
     function screenToWorld(sx, sy) {
@@ -718,6 +746,7 @@
       panVel.x = 0;
       panVel.y = 0;
       if (immediate) cam = { ...targetCam };
+      ensureLoop();
     }
 
     function flyToNode(id) {
@@ -731,6 +760,7 @@
       };
       panVel.x = 0;
       panVel.y = 0;
+      ensureLoop();
     }
 
     function zoomAt(factor, sx = viewW / 2, sy = viewH / 2) {
@@ -744,6 +774,7 @@
       };
       panVel.x = 0;
       panVel.y = 0;
+      ensureLoop();
     }
 
     function toggleFullscreen(forceState) {
@@ -930,7 +961,10 @@
       if (!simNodes.length) return;
       const draggingId = pointerState?.mode === 'node' ? pointerState.nodeSim.id : null;
       if (draggingId) physicsEnergy = Math.max(physicsEnergy, 0.85);
-      if (physicsEnergy < 0.002 && !draggingId) return;
+      if (physicsEnergy < 0.002 && !draggingId) {
+        physicsEnergy = 0;
+        return;
+      }
 
       const step = Math.min(dt, 0.033) * 60;
       const nCount = simNodes.length;
@@ -1016,6 +1050,9 @@
         cam.x += (targetCam.x - cam.x) * factor;
         cam.y += (targetCam.y - cam.y) * factor;
         cam.scale += (targetCam.scale - cam.scale) * factor;
+        if (Math.abs(targetCam.x - cam.x) <= 0.25) cam.x = targetCam.x;
+        if (Math.abs(targetCam.y - cam.y) <= 0.25) cam.y = targetCam.y;
+        if (Math.abs(targetCam.scale - cam.scale) <= 0.0005) cam.scale = targetCam.scale;
       }
     }
 
@@ -1044,12 +1081,14 @@
     function renderFrame(now) {
       if (!root.isConnected || !currentView() || document.hidden) {
         rafId = null;
+        canvas.dataset.rafActive = '0';
         return;
       }
 
       const dt = Math.min(0.05, Math.max(0.001, (now - lastSimTime) / 1000));
       lastSimTime = now;
       const tSec = now / 1000;
+      framesRendered += 1;
 
       stepPhysics(dt);
       stepCamera(dt);
@@ -1057,6 +1096,7 @@
       const isLight = document.documentElement.getAttribute('data-theme') === 'light';
       const activeId = hoveredId || selectedId;
       const hasSpotlight = Boolean(activeId);
+      let maxAlphaDelta = 0;
 
       ctx.clearRect(0, 0, viewW, viewH);
       ctx.save();
@@ -1068,14 +1108,22 @@
       for (const se of simEdges) {
         const isConnected = !hasSpotlight || se.a.id === activeId || se.b.id === activeId;
         const targetAlpha = hasSpotlight ? (isConnected ? 0.94 : 0.14) : (se.isDashed ? 0.62 : 0.72);
-        se.alpha += (targetAlpha - se.alpha) * 0.18;
+        const dAlpha = targetAlpha - se.alpha;
+        if (Math.abs(dAlpha) <= 0.004) se.alpha = targetAlpha;
+        else {
+          se.alpha += dAlpha * 0.18;
+          maxAlphaDelta = Math.max(maxAlphaDelta, Math.abs(targetAlpha - se.alpha));
+        }
 
+        const isTopicLink = se.edge.rel === 'tests_topic';
         const baseColor = se.isFallback
           ? '#c084fc'
-          : se.isDashed
-            ? '#38bdf8'
-            : (isLight ? '#64748b' : '#475569');
-        const activeColor = se.isFallback ? '#e879f9' : (se.isDashed ? '#7dd3fc' : (isLight ? '#1e293b' : '#cbd5e1'));
+          : isTopicLink
+            ? '#f59e0b'
+            : se.isDashed
+              ? '#38bdf8'
+              : (isLight ? '#64748b' : '#475569');
+        const activeColor = se.isFallback ? '#e879f9' : (isTopicLink ? '#fbbf24' : (se.isDashed ? '#7dd3fc' : (isLight ? '#1e293b' : '#cbd5e1')));
         const strokeColor = (hasSpotlight && isConnected) ? activeColor : baseColor;
         const lineW = se.isDashed
           ? (isConnected && hasSpotlight ? 1.9 : 1.35)
@@ -1086,9 +1134,8 @@
         ctx.strokeStyle = strokeColor;
         ctx.lineWidth = lineW;
 
-        if (se.isDashed) {
+        if (se.isDashed || se.edge.is_inferred) {
           ctx.setLineDash([6, 5]);
-          ctx.lineDashOffset = -tSec * 22;
         } else {
           ctx.setLineDash([]);
         }
@@ -1104,21 +1151,7 @@
         ctx.stroke();
         ctx.restore();
 
-        // Flowing light pulse dot on dashed shares_topic cross-links
-        if (se.isDashed && se.alpha > 0.25) {
-          const prog = (tSec * 0.36 + se.phase) % 1;
-          const px = se.a.x + (se.b.x - se.a.x) * prog;
-          const py = se.a.y + (se.b.y - se.a.y) * prog;
-          ctx.save();
-          ctx.globalAlpha = Math.min(1, se.alpha * 1.15);
-          ctx.fillStyle = '#7dd3fc';
-          ctx.shadowColor = '#38bdf8';
-          ctx.shadowBlur = 8;
-          ctx.beginPath();
-          ctx.arc(px, py, 2.3, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
-        } else if (!se.isDashed && se.alpha > 0.22) {
+        if (!se.isDashed && se.alpha > 0.22) {
           drawArrowhead(ctx, se.a.x, se.a.y, se.b.x, se.b.y, se.b.radius, strokeColor, se.alpha);
         }
       }
@@ -1130,7 +1163,12 @@
         const isSelfSelected = sn.id === selectedId;
         const isNeighbor = hasSpotlight && activeNeighborSet.has(sn.id);
         const targetAlpha = hasSpotlight ? (isNeighbor ? 1.0 : 0.18) : 1.0;
-        sn.alpha += (targetAlpha - sn.alpha) * 0.2;
+        const nDelta = targetAlpha - sn.alpha;
+        if (Math.abs(nDelta) <= 0.004) sn.alpha = targetAlpha;
+        else {
+          sn.alpha += nDelta * 0.2;
+          maxAlphaDelta = Math.max(maxAlphaDelta, Math.abs(targetAlpha - sn.alpha));
+        }
 
         const r = sn.radius * (isSelfHovered ? 1.16 : isSelfSelected ? 1.12 : 1.0);
         const color = sn.meta.color;
@@ -1244,13 +1282,31 @@
 
       ctx.restore();
       updateHud();
-      rafId = requestAnimationFrame(renderFrame);
+      const cameraMoving =
+        Math.abs(panVel.x) > 0.08 ||
+        Math.abs(panVel.y) > 0.08 ||
+        Math.abs(targetCam.x - cam.x) > 0.25 ||
+        Math.abs(targetCam.y - cam.y) > 0.25 ||
+        Math.abs(targetCam.scale - cam.scale) > 0.0005;
+      const dragging = pointerState?.mode === 'node' || pointerState?.mode === 'pan';
+      if (physicsEnergy >= 0.002 || cameraMoving || dragging || maxAlphaDelta > 0.004) {
+        canvas.dataset.rafActive = '1';
+        rafId = requestAnimationFrame(renderFrame);
+      } else {
+        rafId = null;
+        canvas.dataset.rafActive = '0';
+      }
+      global.__folioGraphLoopStats = {
+        get rafActive() { return rafId !== null; },
+        get framesRendered() { return framesRendered; },
+      };
     }
 
     function ensureLoop() {
       if (rafId !== null) return;
       if (!root.isConnected || !currentView() || document.hidden) return;
       lastSimTime = performance.now();
+      canvas.dataset.rafActive = '1';
       rafId = requestAnimationFrame(renderFrame);
     }
 
@@ -1718,6 +1774,7 @@
           pointerState.nodeSim.vy = 0;
           physicsEnergy = 0.7;
           hideTooltip();
+          ensureLoop();
         } else if (pointerState.mode === 'pan') {
           targetCam.x += dx;
           targetCam.y += dy;
@@ -1725,6 +1782,7 @@
           cam.y = targetCam.y;
           panVel.x = dx * 0.85;
           panVel.y = dy * 0.85;
+          ensureLoop();
         }
         return;
       }
@@ -1735,6 +1793,7 @@
         hoveredId = nextHover;
         recomputeActiveNeighbors();
         canvas.style.cursor = hoveredId ? 'pointer' : 'grab';
+        ensureLoop();
       }
       if (hit) {
         showTooltip(hit.node, e.clientX, e.clientY);
@@ -1755,16 +1814,22 @@
           selectedId = null;
           recomputeActiveNeighbors();
           renderInspector(null, []);
+          ensureLoop();
         }
+      } else {
+        ensureLoop();
       }
     };
 
     canvas.onpointerup = endPointer;
-    canvas.onlostpointercapture = () => { pointerState = null; };
+    canvas.onlostpointercapture = () => { pointerState = null; ensureLoop(); };
     canvas.onpointerleave = () => {
       if (!pointerState) {
-        hoveredId = null;
-        recomputeActiveNeighbors();
+        if (hoveredId !== null) {
+          hoveredId = null;
+          recomputeActiveNeighbors();
+          ensureLoop();
+        }
         hideTooltip();
       }
     };
