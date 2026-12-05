@@ -434,7 +434,7 @@ if ($('#new-chat')) {
 let readerTicket = 0;
 $('#close').onclick = () => $('#reader').close();
 
-async function read(id) {
+async function read(id, highlightQuery = '') {
   const attempt = ++readerTicket, ws = wid, view = ticket;
   const r = await api(path('evidence/' + id));
   if (ws !== wid || view !== ticket || attempt !== readerTicket) return;
@@ -449,7 +449,9 @@ async function read(id) {
   ].filter(Boolean).join(' · ');
   $('#rloc').textContent = locMeta;
   const formatted = r.display_body || r.body;
-  $('#rbody').innerHTML = window.FolioMarkdownMath.renderPassage(formatted);
+  $('#rbody').innerHTML = (highlightQuery && typeof window.FolioMarkdownMath.highlightPassage === 'function')
+    ? window.FolioMarkdownMath.highlightPassage(formatted, highlightQuery)
+    : window.FolioMarkdownMath.renderPassage(formatted);
   const original = $('#raw-passage');
   original.open = false;
   original.hidden = formatted === r.body && !$('#rbody').querySelector('[role=math]');
@@ -2024,8 +2026,78 @@ function mountStudyDeck(root, initialPayload) {
   renderDeck();
 }
 
+async function bootApp() {
+  let me = { auth_enabled: false, authenticated: false, user: null };
+  try {
+    me = await api('/api/auth/me');
+  } catch (_) {}
+
+  const logoutBtn = $('#auth-logout-btn');
+  const overlay = $('#auth-overlay');
+  const form = $('#auth-form');
+  const toggleBtn = $('#auth-toggle-mode');
+  const errEl = $('#auth-error');
+  const titleEl = $('#auth-title');
+  const submitBtn = $('#auth-submit-btn');
+
+  let registerMode = false;
+  function syncAuthMode() {
+    if (!titleEl || !submitBtn || !toggleBtn) return;
+    titleEl.textContent = registerMode ? 'Create Folio account' : 'Sign in to Folio';
+    submitBtn.textContent = registerMode ? 'Create account' : 'Sign in';
+    toggleBtn.textContent = registerMode ? 'Already registered? Sign in' : 'Need an account? Register';
+  }
+  if (toggleBtn) {
+    toggleBtn.onclick = () => {
+      registerMode = !registerMode;
+      if (errEl) errEl.hidden = true;
+      syncAuthMode();
+    };
+  }
+  if (logoutBtn) {
+    logoutBtn.onclick = async () => {
+      await api('/api/auth/logout', 'POST', {});
+      if (overlay) overlay.hidden = false;
+      logoutBtn.hidden = true;
+    };
+  }
+  if (form) {
+    form.onsubmit = async e => {
+      e.preventDefault();
+      if (errEl) errEl.hidden = true;
+      const username = ($('#auth-username')?.value || '').trim();
+      const password = $('#auth-password')?.value || '';
+      try {
+        const res = await api(registerMode ? '/api/auth/register' : '/api/auth/login', 'POST', { username, password });
+        if (overlay) overlay.hidden = true;
+        if (logoutBtn) {
+          logoutBtn.hidden = false;
+          logoutBtn.textContent = 'Sign out (' + esc(res.user?.username || username) + ')';
+        }
+        await worklist().then(render);
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message || 'Authentication failed';
+          errEl.hidden = false;
+        }
+      }
+    };
+  }
+
+  if (me.auth_enabled && !me.authenticated) {
+    syncAuthMode();
+    if (overlay) overlay.hidden = false;
+    return;
+  }
+  if (me.auth_enabled && me.authenticated && logoutBtn) {
+    logoutBtn.hidden = false;
+    logoutBtn.textContent = 'Sign out (' + esc(me.user?.username || '') + ')';
+  }
+  await worklist().then(render);
+}
+
 initTheme();
 initSidebarToggle();
 hydrateShellIcons();
 initGlobalShortcuts();
-worklist().then(render);
+bootApp();

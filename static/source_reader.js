@@ -57,10 +57,13 @@ function browsePassages(sourceId, sourceName, metaText = '') {
         head.append(loc);
         const excerpt = document.createElement('span');
         const preview = passage.preview || '';
-        excerpt.innerHTML = window.FolioMarkdownMath.renderPassage(passage.display_preview || preview);
+        const formatted = passage.display_preview || preview;
+        excerpt.innerHTML = (query && typeof window.FolioMarkdownMath.highlightPassage === 'function')
+          ? window.FolioMarkdownMath.highlightPassage(formatted, query)
+          : window.FolioMarkdownMath.renderPassage(formatted);
         if (preview.length >= 240) excerpt.append('…');
         button.append(head, excerpt);
-        button.onclick = () => read(passage.id);
+        button.onclick = () => read(passage.id, query);
         results.append(button);
       }
       after = response.next_after;

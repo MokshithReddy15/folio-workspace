@@ -923,6 +923,37 @@ def _resolve_scope(conn, workspace_id, scope):
     return resolved
 
 
+_SYNONYM_GROUPS = (
+    ("big-o", "asymptotic", "worst-case", "upper bound", "o(n"),
+    ("runtime", "time complexity", "execution time", "running time"),
+    ("mutual exclusion", "mutex", "semaphore", "critical section"),
+    ("deadlock", "circular wait", "coffman", "resource allocation"),
+    ("thrashing", "page fault", "working set", "paging"),
+    ("dynamic programming", "dp", "memoization", "optimal substructure", "tabulation"),
+    ("binary search tree", "bst", "balanced tree", "avl"),
+    ("breadth first", "bfs", "level order"),
+    ("depth first", "dfs", "backtracking"),
+    ("pyq", "past paper", "previous year", "question paper"),
+    ("page replacement", "lru", "fifo", "belady"),
+)
+
+
+def _expand_query_synonyms(question, terms):
+    """Return bounded synonym terms not already present in the raw query terms."""
+    q_cf = (question or "").casefold()
+    base = set(terms)
+    expanded = []
+    for group in _SYNONYM_GROUPS:
+        if any(phrase in q_cf or phrase in base for phrase in group):
+            for candidate in group:
+                for tok in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", candidate):
+                    if tok not in STOP and tok not in base and tok not in expanded and len(tok) > 1:
+                        expanded.append(tok)
+                        if len(expanded) >= 12:
+                            return expanded
+    return expanded
+
+
 def hybrid_retrieve(
     conn,
     workspace_id,
@@ -1017,6 +1048,11 @@ def hybrid_retrieve(
             lists.append(("fts_merged", merged[:24]))
         elif or_hits:
             lists.append(("fts_or", or_hits))
+        syn_terms = _expand_query_synonyms(question, or_terms)
+        if syn_terms:
+            syn_hits = fts_query(syn_terms, "OR", unit_sql, unit_params)
+            if syn_hits:
+                lists.append(("fts_synonym", syn_hits))
 
     # Optional BM25Okapi over unit/source-filtered pool when scoped or unit-filtered
     if BM25Okapi is not None and (hard_unit is not None or resolved_scope["source_id"] is not None or q_filters["unit_number"] is not None):
@@ -1239,6 +1275,8 @@ def hybrid_retrieve(
             weight = 1.4
         elif signal_name == "academic_graph":
             weight = 0.85
+        elif signal_name == "fts_synonym":
+            weight = 0.72
         for rank, row in enumerate(batch):
             rid = row["id"]
             signals_by_id.setdefault(rid, []).append(signal_name)

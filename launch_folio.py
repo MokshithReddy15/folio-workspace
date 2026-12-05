@@ -106,32 +106,56 @@ def ready(url, expected_db=None, expected_build_id=None, expected_root=None):
     return status == "ready"
 
 
-def main():
+def main(argv=None):
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Start and open Folio workspace.")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("ATLAS_PORT", "7864")), help="Port to bind/check")
+    parser.add_argument("--host", default=os.environ.get("ATLAS_HOST", "127.0.0.1"), help="Host interface")
+    parser.add_argument("--db", default="", help="Override ATLAS_DB SQLite file path")
+    parser.add_argument("--no-browser", action="store_true", help="Start server without opening a browser tab")
+    parser.add_argument("--settings", action="store_true", help="Open directly in Settings view")
+    parser.add_argument("--diagnostics", action="store_true", help="Print environment and OCR engine diagnostics")
+    args = parser.parse_args([] if argv is None else argv)
+
     base = Path(__file__).resolve().parent
-    url = f"http://127.0.0.1:{int(os.environ.get('ATLAS_PORT', '7864'))}/"
-    target = url + "?view=settings" if os.getenv("FOLIO_START_VIEW") == "settings" else url
+    if args.diagnostics:
+        import ingest
+
+        print(json.dumps({"root": str(base), "python": sys.version, "ocr": ingest.ocr_diagnostics()}, indent=2))
+        return 0
+
+    if args.db:
+        os.environ["ATLAS_DB"] = str(Path(args.db).resolve())
+    os.environ["ATLAS_PORT"] = str(args.port)
+    os.environ["ATLAS_HOST"] = args.host
+    probe_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+    url = f"http://{probe_host}:{args.port}/"
+    start_settings = args.settings or os.getenv("FOLIO_START_VIEW") == "settings"
+    target = url + "?view=settings" if start_settings else url
     child = None
     try:
-        status, detail = probe_server(url)
+        status, detail = probe_server(url, expected_db=os.environ.get("ATLAS_DB") or None)
         if status == "mismatch":
             raise SystemExit(detail)
         if status != "ready":
             print("Starting Folio on this computer...", flush=True)
-            child = subprocess.Popen([sys.executable, str(base / "app.py")], cwd=base)
+            child = subprocess.Popen([sys.executable, str(base / "app.py")], cwd=base, env=os.environ.copy())
             deadline = time.monotonic() + 120
-            while not ready(url):
+            while not ready(url, expected_db=os.environ.get("ATLAS_DB") or None):
                 if child.poll() is not None:
                     raise SystemExit("Folio could not start. See the error above.")
                 if time.monotonic() >= deadline:
                     raise SystemExit("Folio's workspace did not respond within two minutes.")
                 time.sleep(0.4)
         print(f"Open {target} in your browser. Keep this window open while using Folio.", flush=True)
-        try:
-            opened = webbrowser.open(target, new=2)
-        except webbrowser.Error:
-            opened = False
-        if not opened:
-            print(f"Browser launch did not succeed automatically. Open {target} manually.", flush=True)
+        if not args.no_browser:
+            try:
+                opened = webbrowser.open(target, new=2)
+            except webbrowser.Error:
+                opened = False
+            if not opened:
+                print(f"Browser launch did not succeed automatically. Open {target} manually.", flush=True)
         if child:
             child.wait()
     except KeyboardInterrupt:
@@ -143,4 +167,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main(sys.argv[1:]) or 0)

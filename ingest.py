@@ -11,6 +11,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import zipfile
@@ -91,6 +92,92 @@ def is_supported_file(name):
     return not suffix and base.lower() in EXTENSIONLESS_TEXT
 
 
+def ocr_diagnostics():
+    """Report available OCR engines, helper libraries, and active OCR fallback chain."""
+    tess_path = shutil.which("tesseract") or ""
+    tess_version = ""
+    if tess_path:
+        try:
+            proc = subprocess.run([tess_path, "--version"], capture_output=True, timeout=5)
+            out = (proc.stdout or proc.stderr or b"").decode("utf-8", "replace").splitlines()
+            if out:
+                tess_version = out[0].strip()[:120]
+        except Exception:
+            tess_version = ""
+    ps_script = Path(__file__).with_name("ocr.ps1")
+    win_ocr_available = bool(os.name == "nt" and ps_script.is_file())
+    if tess_path:
+        active = "tesseract"
+    elif win_ocr_available:
+        active = "windows_ocr"
+    else:
+        active = "none"
+    return {
+        "platform": sys.platform,
+        "tesseract_available": bool(tess_path),
+        "tesseract_path": tess_path,
+        "tesseract_version": tess_version,
+        "windows_ocr_available": win_ocr_available,
+        "windows_ocr_script": str(ps_script) if win_ocr_available else "",
+        "pdfplumber_available": pdfplumber is not None,
+        "pypdfium2_available": True,
+        "active_engine": active,
+    }
+
+
+def _decolumnize_text(text):
+    """Reorder two-column flattened OCR/text lines into left-column then right-column order."""
+    raw_lines = (text or "").splitlines()
+    if len(raw_lines) < 4:
+        return text or ""
+    split_matches = {}
+    right_cols = []
+    gap_re = re.compile(r"^(\S.{5,}?)([ \t]{4,})(\S.{3,})$")
+    for idx, line in enumerate(raw_lines):
+        m = gap_re.match(line.rstrip())
+        if m:
+            right_start = len(m.group(1)) + len(m.group(2))
+            if right_start >= 24:
+                split_matches[idx] = (m.group(1).rstrip(), m.group(3).rstrip(), right_start)
+                right_cols.append(right_start)
+    if len(split_matches) < 4 or (max(right_cols) - min(right_cols)) > 16:
+        return text or ""
+    left_out = []
+    right_out = []
+    for idx, line in enumerate(raw_lines):
+        if idx in split_matches:
+            lpart, rpart, _ = split_matches[idx]
+            left_out.append(lpart)
+            right_out.append(rpart)
+        else:
+            stripped = line.strip()
+            if stripped:
+                left_out.append(line)
+    if not right_out:
+        return text or ""
+    return "\n".join(left_out + [""] + right_out)
+
+
+_EQUATION_GAP_RE = re.compile(
+    r"\ufffd|"
+    r"(?:=|\\implies|\\to|\\sum|\\int|\\lim)\s*$|"
+    r"^\s*/\s*$|"
+    r"\(\s{2,}\)",
+    re.MULTILINE,
+)
+
+
+def _detect_missing_equation_warnings(text):
+    """Detect common OCR equation-dropout artifacts so users see a formula verification notice."""
+    if not text:
+        return []
+    if _EQUATION_GAP_RE.search(text):
+        return [
+            "Possible missing or garbled math symbols detected by OCR; verify formulas against the original page."
+        ]
+    return []
+
+
 def ocr(image):
     """Run Tesseract or Windows OCR on a PIL image and return recognized text."""
     with tempfile.TemporaryDirectory() as folder:
@@ -118,7 +205,7 @@ def ocr(image):
             if detail:
                 raise ValueError(f"OCR engine could not process this page: {detail}")
             raise ValueError("OCR engine could not process this page.")
-        return result.stdout.decode("utf-8", "replace").strip()
+        return _decolumnize_text(result.stdout.decode("utf-8", "replace").strip())
 
 
 def readzip(data):
@@ -239,13 +326,54 @@ def _is_fuzzy_duplicate(ocr_norm, ocr_words, native_lines, native_words):
     return False
 
 
+def _pdfplumber_two_column_text(page):
+    """Reconstruct left-then-right column text when word bounding boxes show a clean vertical gutter."""
+    try:
+        words = page.extract_words() or []
+        width = float(getattr(page, "width", 0) or 0)
+    except Exception:
+        return ""
+    if len(words) < 8 or width <= 0:
+        return ""
+    mid = width * 0.5
+    rows = {}
+    for w in words:
+        top_band = round(float(w.get("top", 0)) / 5.0) * 5
+        rows.setdefault(top_band, []).append(w)
+    two_col_rows = 0
+    spanning_rows = 0
+    left_lines = []
+    right_lines = []
+    for top in sorted(rows):
+        row_words = sorted(rows[top], key=lambda item: float(item.get("x0", 0)))
+        crossing = any(float(w["x0"]) < mid - 12 and float(w["x1"]) > mid + 12 for w in row_words)
+        left_w = [w["text"] for w in row_words if float(w["x1"]) <= mid + 8]
+        right_w = [w["text"] for w in row_words if float(w["x0"]) >= mid - 8]
+        if crossing:
+            spanning_rows += 1
+        elif left_w and right_w:
+            two_col_rows += 1
+            left_lines.append(" ".join(left_w))
+            right_lines.append(" ".join(right_w))
+        elif left_w:
+            left_lines.append(" ".join(left_w))
+        elif right_w:
+            right_lines.append(" ".join(right_w))
+    if two_col_rows >= 4 and spanning_rows <= max(1, two_col_rows // 3) and right_lines:
+        return "\n".join(left_lines + [""] + right_lines).strip()
+    return ""
+
+
 def _pdfplumber_page_text(plumber_doc, page_index):
     """Extract native text and table rows via pdfplumber as a secondary fallback."""
     if plumber_doc is None or page_index >= len(plumber_doc.pages):
         return ""
     page = plumber_doc.pages[page_index]
     parts = []
-    text = (page.extract_text() or "").strip()
+    col_text = _pdfplumber_two_column_text(page)
+    text = col_text or (page.extract_text() or "").strip()
+    if not col_text and text:
+        text = _decolumnize_text(text)
     if text:
         parts.append(text)
     for table in page.extract_tables() or ():
@@ -319,10 +447,17 @@ def _pdf_pages_detailed(data, warnings):
                     if detected.strip():
                         ocr_pages += 1
                         method = "pdf-hybrid" if native else "pdf-ocr"
+                        for mw in _detect_missing_equation_warnings(detected):
+                            if mw not in warnings:
+                                warnings.append(mw)
                     body = _merge_native_and_ocr(native, detected)
             except Exception as exc:
                 warnings.append(f"{loc}: OCR unavailable ({exc}).")
                 page_failed = True
+            if body:
+                decol = _decolumnize_text(body)
+                if decol != body:
+                    body = decol
             if page_failed:
                 failed_pages += 1
             if body:
