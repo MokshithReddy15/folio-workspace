@@ -120,9 +120,35 @@ _SOLVE_OR_EXPLAIN_RE = re.compile(
 
 _FOLLOWUP_RE = re.compile(
     r"\b(?:it|that|those|these|this|its|their|they|them|one|ones|what\s+about|how\s+about|"
-    r"more\s+detail|elaborate|explain\s+further|summarize\s+this|key\s+takeaways|part\s+[a-z0-9]+)\b",
+    r"more\s+detail|elaborate|explain\s+further|summarize\s+this|key\s+takeaways|part\s+[a-z0-9]+|"
+    r"again|re-?explain|clarify|say\s+that\s+again)\b",
     re.I,
 )
+
+_EXPLICIT_DOC_OR_Q_RE = re.compile(
+    r"\b(?:q\.?\s*\d+(?:\s*\([a-z0-9]+\))?|question\s*\d+|"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(?:19|20)\d{2}|"
+    r"(?:19|20)\d{2}\s+(?:paper|exam|pyq|endsem|midsem|quiz|test)|"
+    r"(?:from|in|on|using)\s+(?:my|the)\s+(?:[\w.-]+\s+){0,4}"
+    r"(?:paper|notes|slides|handout|ppt|exam|syllabus|unit|document|source|pdf|file|book))\b",
+    re.I,
+)
+
+
+def _matches_source_reference(q_cf, sources_manifest):
+    if not sources_manifest or not q_cf:
+        return False
+    for src in sources_manifest:
+        if not isinstance(src, dict):
+            continue
+        name = str(src.get("name") or "").strip().casefold()
+        stem = re.sub(r"\.[a-z0-9]{1,5}$", "", name)
+        if stem and len(stem) >= 3 and re.search(rf"(?<![a-z0-9]){re.escape(stem)}(?![a-z0-9])", q_cf):
+            return True
+        course = str(src.get("course_name") or "").strip().casefold()
+        if course and len(course) >= 2 and re.search(rf"(?<![a-z0-9]){re.escape(course)}(?![a-z0-9])", q_cf):
+            return True
+    return False
 
 
 def ensure_rag_schema(conn):
@@ -529,41 +555,71 @@ def classify_intent(
     q = substantive or raw
     q_cf = q.casefold()
 
-    if _CHITCHAT_RE.search(q_cf):
-        return {
-            "intent": "CASUAL",
-            "confidence": 0.95,
-            "reason": "chitchat",
-            "method": "deterministic",
-            "is_pure_greeting": False,
-            "substantive_query": q,
-        }
+    corpus_terms = _collect_corpus_terms(sources_manifest, graph_stats)
+    q_tokens = set(re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", q_cf))
+    has_study_anchor = bool(_STUDY_ANCHOR_RE.search(q_cf))
+    has_corpus_overlap = bool(q_tokens & corpus_terms)
+    has_scope = bool(scope and any(scope.get(k) for k in ("node_id", "unit_number", "source_id", "span_id")))
+    has_doc_or_q_ref = bool(_EXPLICIT_DOC_OR_Q_RE.search(q_cf) or _matches_source_reference(q_cf, sources_manifest))
+    substantive_history = [m for m in (history or []) if m.get("intent") != "CASUAL" and m.get("mode") != "Greeting"]
+    is_followup_study = bool(substantive_history and _FOLLOWUP_RE.search(q_cf))
 
     llm_env = os.getenv("FOLIO_USE_LLM_ROUTER", "auto").strip().lower()
     if enable_llm is not None:
         llm_enabled = bool(enable_llm)
+        force_llm = llm_enabled
     elif llm_env in ("1", "true", "yes", "on"):
         llm_enabled = True
+        force_llm = True
     elif llm_env in ("0", "false", "no", "off"):
         llm_enabled = False
+        force_llm = False
     else:
         prov_norm = (provider or "").strip().lower()
         has_or_key = bool((api_key or "").strip() or os.getenv("OPENROUTER_API_KEY", "").strip())
         llm_enabled = (prov_norm == "ollama" and _is_ollama_reachable()) or (
             prov_norm in ("", "openrouter") and has_or_key
         )
-    if llm_enabled:
+        force_llm = False
+
+    # Deterministic scope, explicit paper/question, and cited follow-up checks always
+    # run BEFORE casual regexes (e.g. "lol, explain Q23 from my May 2026 paper") and LLM routing.
+    if has_scope:
+        return {
+            "intent": "RAG_STUDY",
+            "confidence": 0.96,
+            "reason": "explicit_scope",
+            "method": "deterministic",
+            "is_pure_greeting": False,
+            "substantive_query": q,
+        }
+
+    if has_doc_or_q_ref:
+        return {
+            "intent": "RAG_STUDY",
+            "confidence": 0.95,
+            "reason": "explicit_doc_or_question_ref",
+            "method": "deterministic",
+            "is_pure_greeting": False,
+            "substantive_query": q,
+        }
+
+    if is_followup_study:
+        return {
+            "intent": "RAG_STUDY",
+            "confidence": 0.85,
+            "reason": "study_followup",
+            "method": "deterministic",
+            "is_pure_greeting": False,
+            "substantive_query": q,
+        }
+
+    if force_llm:
         llm_res = _llm_classify_intent(
             q, sources_manifest, graph_stats, history, api_key, provider=provider, model=model
         )
         if llm_res is not None:
             return llm_res
-
-    corpus_terms = _collect_corpus_terms(sources_manifest, graph_stats)
-    q_tokens = set(re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", q_cf))
-    has_study_anchor = bool(_STUDY_ANCHOR_RE.search(q_cf))
-    has_corpus_overlap = bool(q_tokens & corpus_terms)
-    has_scope = bool(scope and any(scope.get(k) for k in ("node_id", "unit_number", "source_id")))
 
     if _GRAPH_GAP_COVERAGE_RE.search(q_cf) or _GRAPH_UNIT_LIST_RE.search(q_cf):
         return {
@@ -585,7 +641,17 @@ def classify_intent(
             "substantive_query": q,
         }
 
-    if _GENERAL_CODING_RE.search(q_cf) and not has_study_anchor:
+    if has_study_anchor:
+        return {
+            "intent": "RAG_STUDY",
+            "confidence": 0.92,
+            "reason": "academic_study_or_corpus",
+            "method": "deterministic",
+            "is_pure_greeting": False,
+            "substantive_query": q,
+        }
+
+    if _GENERAL_CODING_RE.search(q_cf):
         # Even if a workspace contains unrelated code files, a generic "hello world in python" stays CASUAL
         # unless the specific requested coding topic/symbol is actually present in the corpus.
         non_generic_tokens = {
@@ -606,7 +672,7 @@ def classify_intent(
                 "substantive_query": q,
             }
 
-    if _GENERAL_KNOWLEDGE_RE.search(q_cf) and not has_study_anchor and not has_corpus_overlap:
+    if _GENERAL_KNOWLEDGE_RE.search(q_cf) and not has_corpus_overlap:
         return {
             "intent": "CASUAL",
             "confidence": 0.9,
@@ -616,7 +682,7 @@ def classify_intent(
             "substantive_query": q,
         }
 
-    if has_scope or has_study_anchor or has_corpus_overlap:
+    if has_corpus_overlap:
         return {
             "intent": "RAG_STUDY",
             "confidence": 0.9,
@@ -626,16 +692,22 @@ def classify_intent(
             "substantive_query": q,
         }
 
-    substantive_history = [m for m in (history or []) if m.get("intent") != "CASUAL" and m.get("mode") != "Greeting"]
-    if substantive_history and _FOLLOWUP_RE.search(q_cf):
+    if _CHITCHAT_RE.search(q_cf):
         return {
-            "intent": "RAG_STUDY",
-            "confidence": 0.85,
-            "reason": "study_followup",
+            "intent": "CASUAL",
+            "confidence": 0.95,
+            "reason": "chitchat",
             "method": "deterministic",
             "is_pure_greeting": False,
             "substantive_query": q,
         }
+
+    if llm_enabled:
+        llm_res = _llm_classify_intent(
+            q, sources_manifest, graph_stats, history, api_key, provider=provider, model=model
+        )
+        if llm_res is not None:
+            return llm_res
 
     if conn is not None and workspace_id is not None:
         aff = corpus_affinity_score(conn, workspace_id, q, approved_only=approved_only)
@@ -801,6 +873,8 @@ def _resolve_scope(conn, workspace_id, scope):
         "unit_number": None,
         "source_id": None,
         "span_id": None,
+        "node_id": None,
+        "course_key": "",
         "topics": [],
     }
     if not isinstance(scope, dict):
@@ -823,13 +897,17 @@ def _resolve_scope(conn, workspace_id, scope):
 
     node_id = scope.get("node_id")
     if node_id:
+        resolved["node_id"] = str(node_id)
         has_kg = conn.execute(
             "select 1 from sqlite_master where type='table' and name='kg_node'"
         ).fetchone()
         if has_kg:
+            kg_cols = {r[1] for r in conn.execute("pragma table_info(kg_node)")}
+            sel = "unit_number, source_id, span_id, topics_json, node_type"
+            if "course_key" in kg_cols:
+                sel += ", course_key"
             node = conn.execute(
-                "select unit_number, source_id, span_id, topics_json, node_type "
-                "from kg_node where w=? and node_id=?",
+                f"select {sel} from kg_node where w=? and node_id=?",
                 (workspace_id, str(node_id)),
             ).fetchone()
             if node:
@@ -839,6 +917,8 @@ def _resolve_scope(conn, workspace_id, scope):
                     resolved["source_id"] = node["source_id"]
                 if resolved["span_id"] is None and node["span_id"] is not None:
                     resolved["span_id"] = node["span_id"]
+                if "course_key" in kg_cols and node["course_key"]:
+                    resolved["course_key"] = node["course_key"]
                 resolved["topics"] = _parse_topics(node["topics_json"])
     return resolved
 
@@ -878,7 +958,14 @@ def hybrid_retrieve(
     scope_params = [workspace_id, int(bool(approved_only))]
     if effective_sources is not None:
         if not effective_sources:
-            return {"refs": [], "graph_context": [], "applied_filters": q_filters, "signals": {}}
+            return {
+                "refs": [],
+                "graph_context": [],
+                "graph_status": "empty",
+                "graph_error": "",
+                "applied_filters": q_filters,
+                "signals": {},
+            }
         marks = ",".join("?" for _ in effective_sources)
         scope_sql += f" and p.s in ({marks})"
         scope_params.extend(effective_sources)
@@ -1080,7 +1167,9 @@ def hybrid_retrieve(
                 if t not in seed_topics:
                     seed_topics.append(t)
 
-    if seed_unit is not None or seed_topics or seed_source_ids or (question or "").strip():
+    graph_status = "empty"
+    graph_error = ""
+    if seed_unit is not None or seed_topics or seed_source_ids or resolved_scope.get("node_id") or (question or "").strip():
         try:
             import graph_engine
 
@@ -1093,6 +1182,8 @@ def hybrid_retrieve(
                 approved_only=int(bool(approved_only)),
                 limit=6,
                 query_text=question,
+                course_key=resolved_scope.get("course_key") or None,
+                target_node_id=resolved_scope.get("node_id"),
             ) or []
             graph_context = [
                 item
@@ -1101,10 +1192,14 @@ def hybrid_retrieve(
                 and (effective_sources is None or item.get("s") in effective_sources)
                 and item.get("relation") not in ("mentions", "pending_syllabus")
             ]
-        except Exception:
+            graph_status = "ok" if graph_context else "empty"
+        except Exception as exc:
             graph_context = []
+            graph_status = "fallback_error"
+            graph_error = f"{type(exc).__name__}: {exc}"
 
-    if graph_context and has_academic_seed:
+    has_typed_path = any(bool(item.get("path_steps")) for item in graph_context)
+    if graph_context and (has_academic_seed or resolved_scope.get("node_id") or has_typed_path):
         g_span_ids = []
         for item in graph_context:
             if not isinstance(item, dict):
@@ -1129,7 +1224,11 @@ def hybrid_retrieve(
     # Reciprocal Rank Fusion + Metadata & Active-Source Boosts
     scores, rows = {}, {}
     signals_by_id = {}
-    graph_reasons = {item["id"]: item.get("graph_reason", "") for item in graph_context if "id" in item}
+    graph_meta_by_id = {}
+    for item in graph_context:
+        gid = item.get("span_id") if item.get("span_id") is not None else item.get("id")
+        if gid is not None:
+            graph_meta_by_id[gid] = item
     active_set = set(active_sources or [])
     target_unit = hard_unit if hard_unit is not None else q_filters["unit_number"]
     target_dtypes = set(q_filters["doc_types"])
@@ -1156,7 +1255,11 @@ def hybrid_retrieve(
 
     for rid, row in rows.items():
         row["retrieved_by"] = signals_by_id[rid]
-        row["graph_reason"] = graph_reasons.get(rid, "")
+        gmeta = graph_meta_by_id.get(rid) or {}
+        row["graph_reason"] = gmeta.get("graph_reason", "")
+        if gmeta.get("path_steps"):
+            row["path_steps"] = list(gmeta["path_steps"])
+        row["is_inferred"] = bool(gmeta.get("is_inferred"))
 
     ordered = [rows[i] for i in sorted(scores, key=lambda idx: (-scores[idx], idx))[:20]]
     if ranker is not None and ordered:
@@ -1188,6 +1291,8 @@ def hybrid_retrieve(
     return {
         "refs": picked[:limit],
         "graph_context": graph_context,
+        "graph_status": graph_status,
+        "graph_error": graph_error,
         "applied_filters": q_filters,
         "signals": {name: len(batch) for name, batch in lists},
     }

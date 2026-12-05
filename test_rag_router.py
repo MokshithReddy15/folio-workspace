@@ -674,6 +674,65 @@ class RagRouterTests(unittest.TestCase):
             self.assertEqual(first_body["options"]["num_ctx"], 8192)
             self.assertNotIn("think", second_body)
 
+    def test_routing_precedence_followup_evidence_and_graph_fallback_status(self):
+        self.upload_academic_corpus()
+        manifest = [
+            {"name": "May_2026_DSA_Paper.pdf", "role": "exam", "doc_type": "pyq", "course_name": "DSA", "topics": ["trees"]},
+            {"name": "Unit1_Slides.md", "role": "lecture", "doc_type": "unit_ppt", "course_name": "DSA", "topics": ["relational algebra"]},
+        ]
+
+        # Casual regex ("lol") and optional LLM classification must NEVER override explicit paper/question/scope anchors.
+        with patch.object(
+            rag_engine,
+            "_llm_classify_intent",
+            return_value={"intent": "CASUAL", "confidence": 0.99, "reason": "mock_casual", "method": "openrouter"},
+        ):
+            r_doc = rag_engine.classify_intent("lol, explain Q23 from my May 2026 paper", manifest, {}, enable_llm=True)
+            self.assertEqual(r_doc["intent"], "RAG_STUDY")
+            self.assertEqual(r_doc["method"], "deterministic")
+
+            r_scoped = rag_engine.classify_intent("why?", manifest, {}, scope={"node_id": "unit:dsa:1"}, enable_llm=True)
+            self.assertEqual(r_scoped["intent"], "RAG_STUDY")
+            self.assertEqual(r_scoped["method"], "deterministic")
+
+        # Pure greeting handled locally, casual chitchat separated from graph and doc queries
+        self.assertEqual(rag_engine.classify_intent("hello!", manifest, {}, enable_llm=False)["intent"], "CASUAL")
+        self.assertEqual(rag_engine.classify_intent("lol ok", manifest, {}, enable_llm=False)["intent"], "CASUAL")
+        self.assertEqual(
+            rag_engine.classify_intent("Which units have PYQs but no practice questions?", manifest, {}, enable_llm=False)["intent"],
+            "GRAPH_QUERY",
+        )
+
+        # Follow-up "explain that again" stays RAG_STUDY and reuses prior cited passage evidence
+        conv = self.client.post("/api/w/1/conversations", headers=self.headers, json={"title": "Followup"}).json
+        t1 = self.client.post(
+            "/api/w/1/chat",
+            headers=self.headers,
+            json={"question": "Solve the Unit 1 PYQ using my notes", "conversation_id": conv["id"]},
+        ).json
+        self.assertEqual(t1["intent"], "RAG_STUDY")
+        self.assertTrue(t1["cited_passage_ids"])
+
+        t2 = self.client.post(
+            "/api/w/1/chat",
+            headers=self.headers,
+            json={"question": "explain that again", "conversation_id": conv["id"]},
+        ).json
+        self.assertEqual(t2["intent"], "RAG_STUDY")
+        self.assertTrue(set(t1["cited_passage_ids"]) & set(t2["cited_passage_ids"]))
+
+        # Graph retrieval exceptions must surface graph_status='fallback_error' instead of silent empty swallow
+        import graph_engine as ge
+        with patch.object(ge, "get_graph_context_for_rag", side_effect=RuntimeError("simulated graph failure")):
+            res_err = self.client.post(
+                "/api/w/1/chat",
+                headers=self.headers,
+                json={"question": "Explain Relational Algebra from Unit 1", "conversation_id": conv["id"]},
+            ).json
+            self.assertEqual(res_err["graph_status"], "fallback_error")
+            self.assertIn("simulated graph failure", res_err["graph_error"])
+            self.assertTrue(res_err["candidates"])
+
 
 if __name__ == "__main__":
     unittest.main()

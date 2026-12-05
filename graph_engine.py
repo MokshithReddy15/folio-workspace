@@ -50,6 +50,7 @@ PRIMARY_ACADEMIC_RELS = {
     "prepares_for",
     "direct_pyq_fallback",
     "contains_pyq",
+    "tests_topic",
 }
 
 READY_SCOPE_SQL = (
@@ -164,6 +165,9 @@ def ensure_graph_schema(conn):
             topics_json text not null default '[]',
             preview text not null default '',
             is_center integer not null default 0,
+            course_key text not null default '',
+            unit_key text not null default '',
+            parent_id text not null default '',
             meta_json text not null default '{}',
             primary key (w, node_id)
         )
@@ -179,6 +183,8 @@ def ensure_graph_schema(conn):
             weight real not null default 1.0,
             evidence_span_id integer,
             source_id integer,
+            course_key text not null default '',
+            is_inferred integer not null default 0,
             meta_json text not null default '{}',
             primary key (w, edge_id)
         )
@@ -186,6 +192,8 @@ def ensure_graph_schema(conn):
         "create index if not exists idx_kg_node_type on kg_node(w, node_type)",
         "create index if not exists idx_kg_node_unit on kg_node(w, unit_number)",
         "create index if not exists idx_kg_node_source on kg_node(w, source_id)",
+        "create index if not exists idx_kg_node_course on kg_node(w, course_key)",
+        "create index if not exists idx_kg_node_parent on kg_node(w, parent_id)",
         "create index if not exists idx_kg_edge_src on kg_edge(w, src_id)",
         "create index if not exists idx_kg_edge_dst on kg_edge(w, dst_id)",
         "create index if not exists idx_kg_edge_rel on kg_edge(w, rel)",
@@ -207,6 +215,9 @@ def ensure_graph_schema(conn):
             ("topics_json", "text not null default '[]'"),
             ("preview", "text not null default ''"),
             ("is_center", "integer not null default 0"),
+            ("course_key", "text not null default ''"),
+            ("unit_key", "text not null default ''"),
+            ("parent_id", "text not null default ''"),
             ("meta_json", "text not null default '{}'"),
         ],
     )
@@ -218,9 +229,13 @@ def ensure_graph_schema(conn):
             ("weight", "real not null default 1.0"),
             ("evidence_span_id", "integer"),
             ("source_id", "integer"),
+            ("course_key", "text not null default ''"),
+            ("is_inferred", "integer not null default 0"),
             ("meta_json", "text not null default '{}'"),
         ],
     )
+    conn.execute("create index if not exists idx_kg_node_course on kg_node(w, course_key)")
+    conn.execute("create index if not exists idx_kg_node_parent on kg_node(w, parent_id)")
 
 
 def _row_dict(row):
@@ -1000,6 +1015,9 @@ class _GraphBuilder:
         topics=None,
         preview="",
         is_center=False,
+        course_key="",
+        unit_key="",
+        parent_id="",
         meta=None,
     ):
         cleaned_topics = _clean_topics(topics or [])
@@ -1011,6 +1029,12 @@ class _GraphBuilder:
                 source_ids.add(source_id)
             if source_ids:
                 meta_dict["source_ids"] = sorted(source_ids)
+            if course_key:
+                meta_dict.setdefault("course_key", course_key)
+            if unit_key:
+                meta_dict.setdefault("unit_key", unit_key)
+            if parent_id:
+                meta_dict.setdefault("parent_id", parent_id)
             self.nodes[node_id] = {
                 "node_id": node_id,
                 "id": node_id,
@@ -1028,6 +1052,9 @@ class _GraphBuilder:
                 "topics_json": json.dumps(cleaned_topics),
                 "preview": (preview or "")[:320],
                 "is_center": bool(is_center),
+                "course_key": str(course_key or ""),
+                "unit_key": str(unit_key or ""),
+                "parent_id": str(parent_id or ""),
                 "meta": meta_dict,
             }
             return self.nodes[node_id]
@@ -1044,6 +1071,12 @@ class _GraphBuilder:
             existing["topics_json"] = json.dumps(merged)
         if is_center:
             existing["is_center"] = True
+        if course_key and not existing.get("course_key"):
+            existing["course_key"] = str(course_key)
+        if unit_key and not existing.get("unit_key"):
+            existing["unit_key"] = str(unit_key)
+        if parent_id and not existing.get("parent_id"):
+            existing["parent_id"] = str(parent_id)
         if meta:
             for k, v in meta.items():
                 if k != "source_ids" and v is not None:
@@ -1064,6 +1097,8 @@ class _GraphBuilder:
         loc="",
         unit_number=None,
         shared_topics=None,
+        course_key="",
+        is_inferred=False,
         meta=None,
         support_count=1,
     ):
@@ -1074,6 +1109,7 @@ class _GraphBuilder:
         unit_suffix = f"|u{unit_number}" if unit_number is not None and rel in PRIMARY_ACADEMIC_RELS else ""
         key = f"{src_id}\0{rel}\0{dst_id}{unit_suffix}"
         edge_id = "e_" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+        effective_course = str(course_key or src_node.get("course_key") or dst_node.get("course_key") or "")
         existing = self.edges.get(edge_id)
         if existing is None:
             meta_dict = dict(meta or {})
@@ -1088,6 +1124,9 @@ class _GraphBuilder:
             meta_dict["source_name"] = source_name or src_node["label"]
             meta_dict["loc"] = loc or ""
             meta_dict["support_count"] = int(support_count or 1)
+            if effective_course:
+                meta_dict["course_key"] = effective_course
+            meta_dict["is_inferred"] = bool(is_inferred or meta_dict.get("is_inferred"))
             self.edges[edge_id] = {
                 "edge_id": edge_id,
                 "src_id": src_id,
@@ -1097,6 +1136,8 @@ class _GraphBuilder:
                 "weight": float(weight),
                 "evidence_span_id": evidence_span_id,
                 "source_id": source_id,
+                "course_key": effective_course,
+                "is_inferred": bool(meta_dict["is_inferred"]),
                 "meta": meta_dict,
             }
             return self.edges[edge_id]
@@ -1127,6 +1168,8 @@ def _register_question_doc(
     combined_text,
     ordered_units,
     syllabus_units,
+    unit_nodes,
+    course_key,
     all_syllabus_topics,
     source_primary_node,
     containers_by_unit,
@@ -1153,7 +1196,9 @@ def _register_question_doc(
             ym = _YEAR_RE.search(src["name"])
             exam_year = int(ym.group(1)) if ym else None
 
-    container_meta = {"source_name": src["name"], "question_count": len(questions)}
+    container_unit = doc_unit_hint if doc_unit_hint in syllabus_units else None
+    container_unit_key = f"{course_key}:u{container_unit}" if (course_key and container_unit is not None) else ""
+    container_meta = {"source_name": src["name"], "question_count": len(questions), "course_key": course_key}
     if exam_year is not None:
         container_meta["exam_year"] = exam_year
 
@@ -1161,7 +1206,7 @@ def _register_question_doc(
         container_id,
         src["name"],
         container_type,
-        unit_number=doc_unit_hint if doc_unit_hint in syllabus_units else None,
+        unit_number=container_unit,
         unit_title=syllabus_units[doc_unit_hint]["unit_title"]
         if doc_unit_hint in syllabus_units
         else doc_title_hint,
@@ -1173,12 +1218,15 @@ def _register_question_doc(
         or f"{default_summary_prefix} ({len(questions)} questions)",
         topics=container_topics,
         preview=(first_span.get("body") or "")[:280],
+        course_key=course_key,
+        unit_key=container_unit_key,
         meta=container_meta,
     )
     source_primary_node[sid] = (container_id, container_type, src["name"])
 
     matched_any_q = False
     for q in questions:
+        explicit_q_unit = _parse_unit_num(q.get("unit_number"))
         q_units = _match_unit(
             q["unit_number"],
             q["unit_title"],
@@ -1187,11 +1235,13 @@ def _register_question_doc(
             ordered_units,
         )
         q_u = q_units[0] if q_units else q["unit_number"]
+        q_u_aligned = q_u if q_u in syllabus_units else None
         q_u_title = (
             syllabus_units[q_u]["unit_title"]
             if q_u in syllabus_units
             else q["unit_title"]
         )
+        q_unit_key = f"{course_key}:u{q_u_aligned}" if (course_key and q_u_aligned is not None) else ""
         q_nid = f"{item_type}:{sid}:{q['question_id']}"
         q_meta = {
             "question_id": q["question_id"],
@@ -1200,6 +1250,8 @@ def _register_question_doc(
             "marks": q["marks"],
             "source_name": src["name"],
             "parent_id": container_id,
+            "course_key": course_key,
+            "tested_units": [u for u in q_units if u in syllabus_units],
         }
         if container_type == "pyq_paper":
             q_meta["parent_paper_id"] = container_id
@@ -1211,7 +1263,7 @@ def _register_question_doc(
             q_nid,
             q["label"],
             item_type,
-            unit_number=q_u if q_u in syllabus_units else None,
+            unit_number=q_u_aligned,
             unit_title=q_u_title,
             doc_type=item_type,
             source_id=sid,
@@ -1220,6 +1272,9 @@ def _register_question_doc(
             summary_tag=q["summary_tag"],
             topics=q["topics"],
             preview=q["preview"],
+            course_key=course_key,
+            unit_key=q_unit_key,
+            parent_id=container_id,
             meta=q_meta,
         )
         all_items.append(q_node)
@@ -1233,13 +1288,31 @@ def _register_question_doc(
             source_id=sid,
             source_name=src["name"],
             loc=q_node["loc"],
-            unit_number=q_u if q_u in syllabus_units else None,
+            unit_number=q_u_aligned,
+            course_key=course_key,
         )
         if q_units:
             matched_any_q = True
             for u_num in q_units:
                 containers_by_unit.setdefault(u_num, {})[container_id] = container_node
                 items_by_unit.setdefault(u_num, []).append(q_node)
+                u_target = unit_nodes.get(u_num)
+                if u_target is not None:
+                    is_inferred = explicit_q_unit != u_num
+                    builder.add_edge(
+                        q_nid,
+                        u_target["node_id"],
+                        "tests_topic",
+                        style="dashed" if is_inferred else "solid",
+                        weight=1.1 if is_inferred else 1.4,
+                        evidence_span_id=q_node["span_id"],
+                        source_id=sid,
+                        source_name=src["name"],
+                        loc=q_node["loc"],
+                        unit_number=u_num,
+                        course_key=course_key,
+                        is_inferred=is_inferred,
+                    )
         elif syllabus_units:
             pending_items.append((q_node, src["name"], q_node["span_id"], q_node["loc"]))
 
@@ -1265,6 +1338,9 @@ def _extract_course_name(source_row, json_data, spans):
     name = str(json_data.get("course_name") or "").strip()
     if name:
         return name
+    src_cname = str(source_row.get("course_name") or "").strip()
+    if src_cname:
+        return src_cname
     for span in spans[:2]:
         for line in (span.get("body") or "").splitlines():
             stripped = line.strip().lstrip("#").strip()
@@ -1275,6 +1351,95 @@ def _extract_course_name(source_row, json_data, spans):
     return ""
 
 
+_COURSE_STOP_TOKENS = {
+    "course", "handout", "syllabus", "unit", "module", "chapter", "lecture",
+    "notes", "slides", "ppt", "pptx", "pdf", "md", "practice", "questions",
+    "set", "pyq", "paper", "exam", "final", "midterm", "2023", "2024", "2025", "2026",
+}
+
+
+def _make_course_key(course_name, filename, sid, used_keys):
+    raw = (course_name or Path(filename or f"course-{sid}").stem or f"course-{sid}").strip()
+    slug = re.sub(r"[^a-z0-9]+", "-", raw.casefold()).strip("-")
+    if not slug:
+        slug = f"course-{sid}"
+    slug = slug[:40].strip("-")
+    if slug not in used_keys:
+        used_keys.add(slug)
+        return slug
+    unique = f"{slug[:32]}-{sid}"
+    used_keys.add(unique)
+    return unique
+
+
+def _course_signature_tokens(course_name, filename, units):
+    raw = f"{course_name} {Path(filename or '').stem}"
+    tokens = {
+        t for t in re.findall(r"[a-z0-9]{2,}", raw.casefold())
+        if t not in _COURSE_STOP_TOKENS and not t.isdigit()
+    }
+    words = [w for w in re.findall(r"[A-Za-z]{2,}", course_name or "") if w.casefold() not in _COURSE_STOP_TOKENS]
+    if len(words) >= 2:
+        acronym = "".join(w[0].casefold() for w in words if w.casefold() not in {"and", "of", "the", "for", "in"})
+        if len(acronym) >= 2:
+            tokens.add(acronym)
+    return tokens
+
+
+def _resolve_item_course(src, jdata, spans, combined_text, courses_list):
+    """Resolve which Course Handout context a non-handout academic source belongs to."""
+    if not courses_list:
+        return None
+    item_cname = str(jdata.get("course_name") or src.get("course_name") or "").strip().casefold()
+    fname = str(src.get("name") or "")
+    fname_cf = fname.casefold()
+    fname_tokens = set(re.findall(r"[a-z0-9]{2,}", fname_cf))
+    head_text_cf = (combined_text or "")[:1200].casefold()
+    head_tokens = set(re.findall(r"[a-z0-9]{2,}", head_text_cf))
+
+    if len(courses_list) == 1:
+        only = courses_list[0]
+        if item_cname and only["course_name"]:
+            ocf = only["course_name"].casefold()
+            if item_cname not in ocf and ocf not in item_cname and not (
+                set(re.findall(r"[a-z0-9]{2,}", item_cname)) & only["sig_tokens"]
+            ):
+                return None
+        return only
+
+    scored = []
+    for ctx in courses_list:
+        sc = 0.0
+        cname_cf = (ctx["course_name"] or "").casefold()
+        if item_cname:
+            if cname_cf and (item_cname == cname_cf or item_cname in cname_cf or cname_cf in item_cname):
+                sc += 12.0
+            elif set(re.findall(r"[a-z0-9]{2,}", item_cname)) & ctx["sig_tokens"]:
+                sc += 8.0
+        if cname_cf and len(cname_cf) >= 3 and (cname_cf in fname_cf or cname_cf in head_text_cf):
+            sc += 7.0
+        fname_sig = fname_tokens & ctx["sig_tokens"]
+        if fname_sig:
+            sc += 5.0 * len(fname_sig)
+        head_sig = head_tokens & ctx["sig_tokens"]
+        if head_sig:
+            sc += 3.0 * len(head_sig)
+        # Distinct unit title / unique topic matches
+        unique_unit_hits = sum(
+            1 for ut in ctx["unique_unit_titles"]
+            if ut and ut in f"{fname_cf}\n{head_text_cf}"
+        )
+        sc += 2.0 * unique_unit_hits
+        scored.append((sc, ctx))
+
+    scored.sort(key=lambda item: -item[0])
+    top_sc, top_ctx = scored[0]
+    second_sc = scored[1][0] if len(scored) > 1 else 0.0
+    if top_sc <= 0 or top_sc == second_sc:
+        return None
+    return top_ctx
+
+
 def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=None):
     analyzed, link_rows = _load_workspace_inputs(
         conn, workspace_id, approved_only=approved_only, processed_root=processed_root
@@ -1283,8 +1448,9 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
     source_primary_node = {}
 
     handouts = [item for item in analyzed if item["doc_type"] == "course_handout"]
-    syllabus_units = {}
-    handout_nodes = []
+    used_course_keys = set()
+    courses = {}
+    courses_list = []
 
     for item in handouts:
         src = item["source"]
@@ -1292,12 +1458,17 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
         jdata = item["json_data"]
         sid = src["id"]
         course_name = _extract_course_name(src, jdata, spans)
+        course_key = _make_course_key(course_name, src["name"], sid, used_course_keys)
         extracted_units = _extract_syllabus_units(src, jdata, spans)
         doc_topics = _clean_topics(
             (jdata.get("topics") or [])
             + [t for u in extracted_units for t in u["topics"]]
         )
-        label = f"{course_name} ({src['name']})" if course_name and course_name.casefold() not in src["name"].casefold() else src["name"]
+        label = (
+            f"{course_name} ({src['name']})"
+            if course_name and course_name.casefold() not in src["name"].casefold()
+            else src["name"]
+        )
         node_id = f"course_handout:{sid}"
         first_span = spans[0] if spans else {}
         h_node = builder.add_node(
@@ -1313,11 +1484,12 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
             topics=doc_topics,
             preview=(first_span.get("body") or "")[:280],
             is_center=True,
-            meta={"course_name": course_name, "source_name": src["name"]},
+            course_key=course_key,
+            meta={"course_name": course_name, "course_key": course_key, "source_name": src["name"]},
         )
         source_primary_node[sid] = (node_id, "course_handout", src["name"])
-        handout_nodes.append((h_node, src, extracted_units))
 
+        syllabus_units = {}
         for unit in extracted_units:
             u_num = unit["unit_number"]
             if u_num not in syllabus_units:
@@ -1328,60 +1500,94 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
                 if not existing_u["unit_title"] and unit["unit_title"]:
                     existing_u["unit_title"] = unit["unit_title"]
 
-    ordered_units = [syllabus_units[k] for k in sorted(syllabus_units)]
-    all_syllabus_topics = _clean_topics(
-        [t for u in ordered_units for t in u["topics"]] + [u["unit_title"] for u in ordered_units],
-        limit=80,
-    )
-
-    unit_nodes = {}
-    for u in ordered_units:
-        u_num = u["unit_number"]
-        u_title = u["unit_title"]
-        u_label = (
-            f"Unit {u_num}: {u_title}"
-            if u_title and not u_title.casefold().startswith(f"unit {u_num}")
-            else (u_title or f"Unit {u_num}")
+        ordered_units = [syllabus_units[k] for k in sorted(syllabus_units)]
+        all_syllabus_topics = _clean_topics(
+            [t for u in ordered_units for t in u["topics"]] + [u["unit_title"] for u in ordered_units],
+            limit=80,
         )
-        u_node_id = f"unit:{u_num}"
-        u_node = builder.add_node(
-            u_node_id,
-            u_label,
-            "unit",
-            unit_number=u_num,
-            unit_title=u_title,
-            doc_type="unit",
-            source_id=u["source_id"] if "source_id" in u else (handout_nodes[0][1]["id"] if handout_nodes else None),
-            span_id=u.get("span_id"),
-            loc=u.get("loc") or "",
-            summary_tag=u.get("summary_tag") or u_label,
-            topics=u.get("topics") or [],
-            preview=u.get("preview") or u_label,
-            meta={"unit_number": u_num, "unit_title": u_title},
-        )
-        unit_nodes[u_num] = u_node
-
-    for h_node, src, extracted_units in handout_nodes:
-        for unit in extracted_units:
-            u_num = unit["unit_number"]
+        unit_nodes = {}
+        for u in ordered_units:
+            u_num = u["unit_number"]
+            u_title = u["unit_title"]
+            u_label = (
+                f"Unit {u_num}: {u_title}"
+                if u_title and not u_title.casefold().startswith(f"unit {u_num}")
+                else (u_title or f"Unit {u_num}")
+            )
+            u_node_id = f"unit:{course_key}:{u_num}"
+            u_key = f"{course_key}:u{u_num}"
+            u_node = builder.add_node(
+                u_node_id,
+                u_label,
+                "unit",
+                unit_number=u_num,
+                unit_title=u_title,
+                doc_type="unit",
+                source_id=u["source_id"] if "source_id" in u else sid,
+                span_id=u.get("span_id"),
+                loc=u.get("loc") or "",
+                summary_tag=u.get("summary_tag") or u_label,
+                topics=u.get("topics") or [],
+                preview=u.get("preview") or u_label,
+                course_key=course_key,
+                unit_key=u_key,
+                parent_id=node_id,
+                meta={
+                    "unit_number": u_num,
+                    "unit_title": u_title,
+                    "course_key": course_key,
+                    "course_name": course_name,
+                    "unit_key": u_key,
+                    "parent_id": node_id,
+                },
+            )
+            unit_nodes[u_num] = u_node
             builder.add_edge(
-                h_node["node_id"],
-                unit_nodes[u_num]["node_id"],
+                node_id,
+                u_node_id,
                 "has_unit",
                 style="solid",
                 weight=2.0,
-                evidence_span_id=unit.get("span_id") or h_node["span_id"],
-                source_id=src["id"],
+                evidence_span_id=u.get("span_id") or first_span.get("id"),
+                source_id=sid,
                 source_name=src["name"],
-                loc=unit.get("loc") or "",
+                loc=u.get("loc") or "",
                 unit_number=u_num,
+                course_key=course_key,
             )
 
-    unit_ppt_by_unit = {}
-    practice_sets_by_unit = {}
-    practice_qs_by_unit = {}
-    pyq_papers_by_unit = {}
-    pyq_qs_by_unit = {}
+        ctx = {
+            "course_key": course_key,
+            "course_name": course_name,
+            "source": src,
+            "handout_node": h_node,
+            "syllabus_units": syllabus_units,
+            "ordered_units": ordered_units,
+            "all_syllabus_topics": all_syllabus_topics,
+            "unit_nodes": unit_nodes,
+            "unit_ppt_by_unit": {},
+            "practice_sets_by_unit": {},
+            "practice_qs_by_unit": {},
+            "pyq_papers_by_unit": {},
+            "pyq_qs_by_unit": {},
+            "sig_tokens": _course_signature_tokens(course_name, src["name"], ordered_units),
+            "unique_unit_titles": {
+                (u.get("unit_title") or "").strip().casefold()
+                for u in ordered_units
+                if len((u.get("unit_title") or "").strip()) >= 4
+            },
+        }
+        courses[course_key] = ctx
+        courses_list.append(ctx)
+
+    # Remove unit titles that appear in multiple courses from unique discriminators
+    title_freq = {}
+    for ctx in courses_list:
+        for ut in ctx["unique_unit_titles"]:
+            title_freq[ut] = title_freq.get(ut, 0) + 1
+    for ctx in courses_list:
+        ctx["unique_unit_titles"] = {ut for ut in ctx["unique_unit_titles"] if title_freq.get(ut, 0) == 1}
+
     pending_items = []
     all_practice_qs = []
     all_pyq_qs = []
@@ -1406,11 +1612,19 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
         jdata = item["json_data"]
         first_span = spans[0] if spans else {}
         combined_text = "\n".join((s.get("body") or "") for s in spans[:6])
+
+        course_ctx = _resolve_item_course(src, jdata, spans, combined_text, courses_list)
+        c_key = course_ctx["course_key"] if course_ctx else ""
+        c_ordered_units = course_ctx["ordered_units"] if course_ctx else []
+        c_syllabus_units = course_ctx["syllabus_units"] if course_ctx else {}
+        c_unit_nodes = course_ctx["unit_nodes"] if course_ctx else {}
+        c_all_topics = course_ctx["all_syllabus_topics"] if course_ctx else []
+
         doc_topics = _clean_topics(
             (jdata.get("topics") or [])
             + [t for ch in (jdata.get("chunks") or []) if isinstance(ch, dict) for t in (ch.get("topics") or [])]
             + [t for s in spans for t in _parse_json_list(s.get("topics_json"))]
-            + _infer_topics_from_text(f"{src['name']}\n{combined_text}", syllabus_topics=all_syllabus_topics)
+            + _infer_topics_from_text(f"{src['name']}\n{combined_text}", syllabus_topics=c_all_topics)
         )
         doc_unit_hint = _parse_unit_num(jdata.get("unit_number"))
         doc_title_hint = str(jdata.get("unit_title") or "").strip()
@@ -1426,37 +1640,39 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
 
         if doc_type == "unit_ppt":
             node_id = f"unit_ppt:{sid}"
-            # Collect per-chunk unit hints if doc-level unit wasn't explicit
             matched_units = []
-            if doc_unit_hint is not None:
-                matched_units = _match_unit(
-                    doc_unit_hint, doc_title_hint, doc_topics, combined_text, ordered_units
-                )
-            else:
-                chunk_units = []
-                for ch in (jdata.get("chunks") or []):
-                    if isinstance(ch, dict):
-                        cu = _parse_unit_num(ch.get("unit_number"))
-                        if cu is not None and cu in unit_nodes and cu not in chunk_units:
-                            chunk_units.append(cu)
-                for s in spans:
-                    su = _parse_unit_num(s.get("unit_number"))
-                    if su is None:
-                        su, _ = _extract_unit_hint(s.get("body") or "", s.get("loc") or "", "")
-                    if su is not None and su in unit_nodes and su not in chunk_units:
-                        chunk_units.append(su)
-                if chunk_units:
-                    matched_units = chunk_units
-                else:
+            if course_ctx is not None:
+                if doc_unit_hint is not None:
                     matched_units = _match_unit(
-                        None, doc_title_hint, doc_topics, combined_text, ordered_units
+                        doc_unit_hint, doc_title_hint, doc_topics, combined_text, c_ordered_units
                     )
-            ppt_unit = matched_units[0] if len(matched_units) == 1 else doc_unit_hint
+                else:
+                    chunk_units = []
+                    for ch in (jdata.get("chunks") or []):
+                        if isinstance(ch, dict):
+                            cu = _parse_unit_num(ch.get("unit_number"))
+                            if cu is not None and cu in c_unit_nodes and cu not in chunk_units:
+                                chunk_units.append(cu)
+                    for s in spans:
+                        su = _parse_unit_num(s.get("unit_number"))
+                        if su is None:
+                            su, _ = _extract_unit_hint(s.get("body") or "", s.get("loc") or "", "")
+                        if su is not None and su in c_unit_nodes and su not in chunk_units:
+                            chunk_units.append(su)
+                    if chunk_units:
+                        matched_units = chunk_units
+                    else:
+                        matched_units = _match_unit(
+                            None, doc_title_hint, doc_topics, combined_text, c_ordered_units
+                        )
+            ppt_unit = matched_units[0] if len(matched_units) == 1 else (doc_unit_hint if doc_unit_hint in c_syllabus_units else None)
             ppt_unit_title = (
-                syllabus_units[ppt_unit]["unit_title"]
-                if ppt_unit in syllabus_units
+                c_syllabus_units[ppt_unit]["unit_title"]
+                if ppt_unit in c_syllabus_units
                 else doc_title_hint
             )
+            ppt_unit_key = f"{c_key}:u{ppt_unit}" if (c_key and ppt_unit is not None) else ""
+            ppt_parent = c_unit_nodes[matched_units[0]]["node_id"] if (matched_units and matched_units[0] in c_unit_nodes) else ""
             ppt_node = builder.add_node(
                 node_id,
                 src["name"],
@@ -1471,14 +1687,17 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
                 or _make_summary_tag(combined_text, fallback=src["name"]),
                 topics=doc_topics,
                 preview=(first_span.get("body") or "")[:280],
-                meta={"source_name": src["name"], "matched_units": matched_units},
+                course_key=c_key,
+                unit_key=ppt_unit_key,
+                parent_id=ppt_parent,
+                meta={"source_name": src["name"], "matched_units": matched_units, "course_key": c_key},
             )
             source_primary_node[sid] = (node_id, "unit_ppt", src["name"])
-            if matched_units:
+            if matched_units and course_ctx is not None:
                 for u_num in matched_units:
-                    unit_ppt_by_unit.setdefault(u_num, []).append(ppt_node)
+                    course_ctx["unit_ppt_by_unit"].setdefault(u_num, []).append(ppt_node)
                     builder.add_edge(
-                        unit_nodes[u_num]["node_id"],
+                        c_unit_nodes[u_num]["node_id"],
                         node_id,
                         "taught_in",
                         style="solid",
@@ -1488,6 +1707,7 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
                         source_name=src["name"],
                         loc=first_span.get("loc") or "",
                         unit_number=u_num,
+                        course_key=c_key,
                     )
             else:
                 pending_items.append((ppt_node, src["name"], first_span.get("id"), first_span.get("loc") or ""))
@@ -1505,12 +1725,14 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
                 doc_title_hint=doc_title_hint,
                 doc_topics=doc_topics,
                 combined_text=combined_text,
-                ordered_units=ordered_units,
-                syllabus_units=syllabus_units,
-                all_syllabus_topics=all_syllabus_topics,
+                ordered_units=c_ordered_units,
+                syllabus_units=c_syllabus_units,
+                unit_nodes=c_unit_nodes,
+                course_key=c_key,
+                all_syllabus_topics=c_all_topics,
                 source_primary_node=source_primary_node,
-                containers_by_unit=practice_sets_by_unit,
-                items_by_unit=practice_qs_by_unit,
+                containers_by_unit=course_ctx["practice_sets_by_unit"] if course_ctx else {},
+                items_by_unit=course_ctx["practice_qs_by_unit"] if course_ctx else {},
                 all_items=all_practice_qs,
                 pending_items=pending_items,
             )
@@ -1528,117 +1750,138 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
                 doc_title_hint=doc_title_hint,
                 doc_topics=doc_topics,
                 combined_text=combined_text,
-                ordered_units=ordered_units,
-                syllabus_units=syllabus_units,
-                all_syllabus_topics=all_syllabus_topics,
+                ordered_units=c_ordered_units,
+                syllabus_units=c_syllabus_units,
+                unit_nodes=c_unit_nodes,
+                course_key=c_key,
+                all_syllabus_topics=c_all_topics,
                 source_primary_node=source_primary_node,
-                containers_by_unit=pyq_papers_by_unit,
-                items_by_unit=pyq_qs_by_unit,
+                containers_by_unit=course_ctx["pyq_papers_by_unit"] if course_ctx else {},
+                items_by_unit=course_ctx["pyq_qs_by_unit"] if course_ctx else {},
                 all_items=all_pyq_qs,
                 pending_items=pending_items,
             )
 
-    # Attach Standard Path vs Fallback Path per syllabus unit
+    # Attach Standard Path vs Fallback Path per course + unit
     fallback_units = []
     standard_units = []
-    for u in ordered_units:
-        u_num = u["unit_number"]
-        anchors = unit_ppt_by_unit.get(u_num) or [unit_nodes[u_num]]
-        u_psets = practice_sets_by_unit.get(u_num) or {}
-        u_pqs = practice_qs_by_unit.get(u_num) or []
-        u_papers = pyq_papers_by_unit.get(u_num) or {}
-        u_pyq_qs = pyq_qs_by_unit.get(u_num) or []
+    total_units_count = 0
+    for course_ctx in courses_list:
+        c_key = course_ctx["course_key"]
+        c_unit_nodes = course_ctx["unit_nodes"]
+        for u in course_ctx["ordered_units"]:
+            total_units_count += 1
+            u_num = u["unit_number"]
+            anchors = course_ctx["unit_ppt_by_unit"].get(u_num) or [c_unit_nodes[u_num]]
+            u_psets = course_ctx["practice_sets_by_unit"].get(u_num) or {}
+            u_pqs = course_ctx["practice_qs_by_unit"].get(u_num) or []
+            u_papers = course_ctx["pyq_papers_by_unit"].get(u_num) or {}
+            u_pyq_qs = course_ctx["pyq_qs_by_unit"].get(u_num) or []
 
-        has_practice = bool(u_psets or u_pqs)
-        has_pyq = bool(u_papers or u_pyq_qs)
+            has_practice = bool(u_psets or u_pqs)
+            has_pyq = bool(u_papers or u_pyq_qs)
 
-        unit_nodes[u_num]["meta"].update(
-            {
-                "has_ppt": bool(unit_ppt_by_unit.get(u_num)),
-                "has_practice": has_practice,
-                "has_pyq": has_pyq,
-                "uses_fallback": bool(has_pyq and not has_practice),
-            }
-        )
+            c_unit_nodes[u_num]["meta"].update(
+                {
+                    "has_ppt": bool(course_ctx["unit_ppt_by_unit"].get(u_num)),
+                    "has_practice": has_practice,
+                    "has_pyq": has_pyq,
+                    "uses_fallback": bool(has_pyq and not has_practice),
+                }
+            )
 
-        if has_practice:
-            if has_pyq:
-                standard_units.append(u_num)
-            for anchor in anchors:
-                for pset in sorted(u_psets.values(), key=lambda n: n["label"].casefold()):
-                    builder.add_edge(
-                        anchor["node_id"],
-                        pset["node_id"],
-                        "practiced_in",
-                        style="solid",
-                        weight=1.6,
-                        evidence_span_id=pset["span_id"],
-                        source_id=pset["source_id"],
-                        source_name=pset["meta"].get("source_name") or pset["label"],
-                        loc=pset["loc"],
-                        unit_number=u_num,
-                    )
-            if has_pyq:
-                for paper_id, paper in sorted(u_papers.items(), key=lambda kv: kv[1]["label"].casefold()):
-                    paper_pyq_topics = set()
-                    for pq_item in u_pyq_qs:
-                        if pq_item["meta"].get("parent_paper_id") == paper_id:
-                            paper_pyq_topics.update(_topic_map(pq_item["topics"]).keys())
-                    topic_matched_pqs = [
-                        pq
-                        for pq in u_pqs
-                        if paper_pyq_topics and (set(_topic_map(pq["topics"]).keys()) & paper_pyq_topics)
-                    ]
-                    prep_sources = topic_matched_pqs if topic_matched_pqs else u_pqs
-                    if prep_sources:
-                        for pq in prep_sources:
-                            builder.add_edge(
-                                pq["node_id"],
-                                paper_id,
-                                "prepares_for",
-                                style="solid",
-                                weight=1.5,
-                                evidence_span_id=pq["span_id"],
-                                source_id=pq["source_id"],
-                                source_name=pq["meta"].get("source_name") or pq["label"],
-                                loc=pq["loc"],
-                                unit_number=u_num,
-                            )
-                    else:
-                        for pset in sorted(u_psets.values(), key=lambda n: n["label"].casefold()):
-                            builder.add_edge(
-                                pset["node_id"],
-                                paper_id,
-                                "prepares_for",
-                                style="solid",
-                                weight=1.5,
-                                evidence_span_id=pset["span_id"],
-                                source_id=pset["source_id"],
-                                source_name=pset["meta"].get("source_name") or pset["label"],
-                                loc=pset["loc"],
-                                unit_number=u_num,
-                            )
-        elif has_pyq:
-            fallback_units.append(u_num)
-            for anchor in anchors:
-                for paper_id, paper in sorted(u_papers.items(), key=lambda kv: kv[1]["label"].casefold()):
-                    builder.add_edge(
-                        anchor["node_id"],
-                        paper_id,
-                        "direct_pyq_fallback",
-                        style="solid",
-                        weight=1.6,
-                        evidence_span_id=paper["span_id"],
-                        source_id=paper["source_id"],
-                        source_name=paper["meta"].get("source_name") or paper["label"],
-                        loc=paper["loc"],
-                        unit_number=u_num,
-                    )
+            if has_practice:
+                if has_pyq:
+                    standard_units.append(u_num)
+                for anchor in anchors:
+                    for pset in sorted(u_psets.values(), key=lambda n: n["label"].casefold()):
+                        if not pset.get("parent_id"):
+                            pset["parent_id"] = anchor["node_id"]
+                        builder.add_edge(
+                            anchor["node_id"],
+                            pset["node_id"],
+                            "practiced_in",
+                            style="solid",
+                            weight=1.6,
+                            evidence_span_id=pset["span_id"],
+                            source_id=pset["source_id"],
+                            source_name=pset["meta"].get("source_name") or pset["label"],
+                            loc=pset["loc"],
+                            unit_number=u_num,
+                            course_key=c_key,
+                        )
+                if has_pyq:
+                    for paper_id, paper in sorted(u_papers.items(), key=lambda kv: kv[1]["label"].casefold()):
+                        paper_pyq_topics = set()
+                        for pq_item in u_pyq_qs:
+                            if pq_item["meta"].get("parent_paper_id") == paper_id:
+                                paper_pyq_topics.update(_topic_map(pq_item["topics"]).keys())
+                        topic_matched_pqs = [
+                            pq
+                            for pq in u_pqs
+                            if paper_pyq_topics and (set(_topic_map(pq["topics"]).keys()) & paper_pyq_topics)
+                        ]
+                        prep_sources = topic_matched_pqs if topic_matched_pqs else u_pqs
+                        if prep_sources:
+                            if not paper.get("parent_id"):
+                                paper["parent_id"] = prep_sources[0]["node_id"]
+                            for pq in prep_sources:
+                                builder.add_edge(
+                                    pq["node_id"],
+                                    paper_id,
+                                    "prepares_for",
+                                    style="solid",
+                                    weight=1.5,
+                                    evidence_span_id=pq["span_id"],
+                                    source_id=pq["source_id"],
+                                    source_name=pq["meta"].get("source_name") or pq["label"],
+                                    loc=pq["loc"],
+                                    unit_number=u_num,
+                                    course_key=c_key,
+                                )
+                        else:
+                            for pset in sorted(u_psets.values(), key=lambda n: n["label"].casefold()):
+                                if not paper.get("parent_id"):
+                                    paper["parent_id"] = pset["node_id"]
+                                builder.add_edge(
+                                    pset["node_id"],
+                                    paper_id,
+                                    "prepares_for",
+                                    style="solid",
+                                    weight=1.5,
+                                    evidence_span_id=pset["span_id"],
+                                    source_id=pset["source_id"],
+                                    source_name=pset["meta"].get("source_name") or pset["label"],
+                                    loc=pset["loc"],
+                                    unit_number=u_num,
+                                    course_key=c_key,
+                                )
+            elif has_pyq:
+                fallback_units.append(u_num)
+                for anchor in anchors:
+                    for paper_id, paper in sorted(u_papers.items(), key=lambda kv: kv[1]["label"].casefold()):
+                        if not paper.get("parent_id"):
+                            paper["parent_id"] = anchor["node_id"]
+                        builder.add_edge(
+                            anchor["node_id"],
+                            paper_id,
+                            "direct_pyq_fallback",
+                            style="solid",
+                            weight=1.6,
+                            evidence_span_id=paper["span_id"],
+                            source_id=paper["source_id"],
+                            source_name=paper["meta"].get("source_name") or paper["label"],
+                            loc=paper["loc"],
+                            unit_number=u_num,
+                            course_key=c_key,
+                        )
 
     # Pending syllabus attachments
     if pending_items:
         ensure_pending_cluster()
         for p_node, s_name, sp_id, sp_loc in pending_items:
+            if not p_node.get("parent_id"):
+                p_node["parent_id"] = PENDING_CLUSTER_ID
             builder.add_edge(
                 p_node["node_id"],
                 PENDING_CLUSTER_ID,
@@ -1651,7 +1894,7 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
                 loc=sp_loc,
             )
 
-    # Secondary dashed cross-links (`shares_topic`)
+    # Secondary dashed cross-links (`shares_topic`) - scoped within same course when courses exist
     def q_sort_key(node):
         return (
             0 if node["node_type"] == "practice_question" else 1,
@@ -1666,6 +1909,10 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
     def maybe_add_cross_link(n1, n2):
         nonlocal cross_link_count
         if n1["node_id"] == n2["node_id"]:
+            return
+        c1 = n1.get("course_key") or ""
+        c2 = n2.get("course_key") or ""
+        if (c1 or c2) and c1 != c2:
             return
         first, second = (n1, n2) if q_sort_key(n1) <= q_sort_key(n2) else (n2, n1)
         t1 = _topic_map(first["topics"])
@@ -1697,6 +1944,8 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
             source_name=first["meta"].get("source_name") or first["label"],
             loc=first["loc"],
             shared_topics=shared_display,
+            course_key=c1 or c2,
+            is_inferred=True,
             meta={
                 "shared_topics": shared_display,
                 "unit_numbers": sorted(
@@ -1793,9 +2042,11 @@ def _build_academic_graph(conn, workspace_id, approved_only=0, processed_root=No
         )
 
     stats = {
-        "unit_count": len(ordered_units),
-        "fallback_units": sorted(fallback_units),
-        "standard_units": sorted(standard_units),
+        "unit_count": total_units_count,
+        "course_count": len(courses_list),
+        "courses": [{"course_key": c["course_key"], "course_name": c["course_name"]} for c in courses_list],
+        "fallback_units": sorted(set(fallback_units)),
+        "standard_units": sorted(set(standard_units)),
         "pending_count": len(pending_items),
         "cross_link_count": cross_link_count,
         "has_course_handout": bool(handouts),
@@ -1882,6 +2133,9 @@ def rebuild_academic_graph(conn, workspace_id, approved_only=0, processed_root=N
             n["topics_json"],
             n["preview"],
             1 if n["is_center"] else 0,
+            n.get("course_key") or "",
+            n.get("unit_key") or "",
+            n.get("parent_id") or "",
             json.dumps(n["meta"]),
         )
         for n in nodes.values()
@@ -1897,6 +2151,8 @@ def rebuild_academic_graph(conn, workspace_id, approved_only=0, processed_root=N
             e["weight"],
             e["evidence_span_id"],
             e["source_id"],
+            e.get("course_key") or "",
+            1 if (e.get("is_inferred") or (e.get("meta") or {}).get("is_inferred")) else 0,
             json.dumps(e["meta"]),
         )
         for e in edges.values()
@@ -1905,15 +2161,17 @@ def rebuild_academic_graph(conn, workspace_id, approved_only=0, processed_root=N
         conn.executemany(
             "insert into kg_node("
             "w,node_id,label,node_type,color,unit_number,unit_title,doc_type,"
-            "source_id,span_id,loc,summary_tag,topics_json,preview,is_center,meta_json"
-            ") values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "source_id,span_id,loc,summary_tag,topics_json,preview,is_center,"
+            "course_key,unit_key,parent_id,meta_json"
+            ") values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             node_rows,
         )
     if edge_rows:
         conn.executemany(
             "insert into kg_edge("
-            "w,edge_id,src_id,dst_id,rel,style,weight,evidence_span_id,source_id,meta_json"
-            ") values(?,?,?,?,?,?,?,?,?,?)",
+            "w,edge_id,src_id,dst_id,rel,style,weight,evidence_span_id,source_id,"
+            "course_key,is_inferred,meta_json"
+            ") values(?,?,?,?,?,?,?,?,?,?,?,?)",
             edge_rows,
         )
     return {
@@ -2003,6 +2261,9 @@ def _load_persisted_graph(conn, workspace_id, approved_only=0):
             "topics_json": d.get("topics_json") or "[]",
             "preview": d["preview"],
             "is_center": bool(d["is_center"]),
+            "course_key": d.get("course_key") or meta.get("course_key") or "",
+            "unit_key": d.get("unit_key") or meta.get("unit_key") or "",
+            "parent_id": d.get("parent_id") or meta.get("parent_id") or "",
             "meta": meta,
         }
 
@@ -2026,6 +2287,8 @@ def _load_persisted_graph(conn, workspace_id, approved_only=0):
             "weight": float(d["weight"] if d["weight"] is not None else 1.0),
             "evidence_span_id": d["evidence_span_id"],
             "source_id": d["source_id"],
+            "course_key": d.get("course_key") or meta.get("course_key") or "",
+            "is_inferred": bool(d.get("is_inferred") or meta.get("is_inferred")),
             "meta": meta,
         }
 
@@ -2087,6 +2350,8 @@ def _format_edge(edge, nodes):
         "source_count": len(sids) if sids else 1,
         "shared_topics": shared_topics,
         "unit_number": meta.get("unit_number"),
+        "course_key": edge.get("course_key") or meta.get("course_key") or "",
+        "is_inferred": bool(edge.get("is_inferred") or meta.get("is_inferred")),
         "_source_ids": set(sids),
         "_tier": _edge_tier(edge["rel"]),
     }
@@ -2242,6 +2507,9 @@ def _format_node(node):
         "topics_json": node["topics_json"],
         "preview": node["preview"],
         "is_center": bool(node["is_center"]),
+        "course_key": node.get("course_key") or (node.get("meta") or {}).get("course_key") or "",
+        "unit_key": node.get("unit_key") or (node.get("meta") or {}).get("unit_key") or "",
+        "parent_id": node.get("parent_id") or (node.get("meta") or {}).get("parent_id") or "",
         "meta": dict(node["meta"]),
     }
 
@@ -2283,6 +2551,13 @@ def get_graph_payload(
     q_cf = (q or "").strip().casefold()
     node_cf = (node or "").strip().casefold()
     target_nid = (node_id or "").strip()
+    if target_nid and target_nid not in nodes:
+        um = re.fullmatch(r"unit:(\d+)", target_nid)
+        if um:
+            u_suff = f":{um.group(1)}"
+            matches = [nid for nid, n in nodes.items() if n.get("node_type") == "unit" and nid.endswith(u_suff)]
+            if len(matches) == 1:
+                target_nid = matches[0]
 
     formatted = [_format_edge(e, nodes) for e in edges.values()]
 
@@ -2766,6 +3041,52 @@ def query_graph(conn, workspace_id, question, approved_only=0, processed_root=No
     }
 
 
+def _hydrate_kg_node_row(r):
+    d = _row_dict(r)
+    meta = _parse_json_dict(d.get("meta_json"))
+    topics = _parse_json_list(d.get("topics_json"))
+    return {
+        "node_id": d["node_id"],
+        "id": d["node_id"],
+        "label": d["label"],
+        "node_type": d["node_type"],
+        "color": d["color"],
+        "unit_number": d["unit_number"],
+        "unit_title": d["unit_title"],
+        "doc_type": d["doc_type"],
+        "source_id": d["source_id"],
+        "span_id": d["span_id"],
+        "loc": d["loc"],
+        "summary_tag": d["summary_tag"],
+        "topics": topics,
+        "topics_json": d.get("topics_json") or "[]",
+        "preview": d["preview"],
+        "is_center": bool(d["is_center"]),
+        "course_key": d.get("course_key") or meta.get("course_key") or "",
+        "unit_key": d.get("unit_key") or meta.get("unit_key") or "",
+        "parent_id": d.get("parent_id") or meta.get("parent_id") or "",
+        "meta": meta,
+    }
+
+
+def _hydrate_kg_edge_row(r):
+    d = _row_dict(r)
+    meta = _parse_json_dict(d.get("meta_json"))
+    return {
+        "edge_id": d["edge_id"],
+        "src_id": d["src_id"],
+        "dst_id": d["dst_id"],
+        "rel": d["rel"],
+        "style": d["style"] or "solid",
+        "weight": float(d["weight"] if d["weight"] is not None else 1.0),
+        "evidence_span_id": d["evidence_span_id"],
+        "source_id": d["source_id"],
+        "course_key": d.get("course_key") or meta.get("course_key") or "",
+        "is_inferred": bool(d.get("is_inferred") or meta.get("is_inferred")),
+        "meta": meta,
+    }
+
+
 def get_graph_context_for_rag(
     conn,
     workspace_id,
@@ -2775,35 +3096,169 @@ def get_graph_context_for_rag(
     approved_only=0,
     limit=6,
     query_text=None,
+    course_key=None,
+    target_node_id=None,
 ):
-    """Traverse graph neighbors (target node + 1-2 hop connected nodes) for Graph-Augmented RAG."""
-    nodes, edges, _, _ = _get_graph_state(conn, workspace_id, approved_only=approved_only)
-    nodes = nodes or {}
-    edges = edges or {}
+    """Indexed 1-2 hop SQLite traversal from resolved seeds (strictly course-scoped when resolved)."""
+    from heapq import nsmallest
+
+    ready_ids = {
+        r[0]
+        for r in conn.execute(
+            f"select s.id from source s where {READY_SCOPE_SQL}", (workspace_id, approved_only)
+        ).fetchall()
+    }
+    if not ready_ids:
+        return []
+
+    has_kg_tables = _table_exists(conn, "kg_node") and _table_exists(conn, "kg_edge")
+    if has_kg_tables:
+        need_rebuild = not conn.execute("select 1 from kg_node where w=? limit 1", (workspace_id,)).fetchone()
+        if not need_rebuild and source_ids:
+            s_check = [sid for sid in source_ids if sid in ready_ids]
+            if s_check:
+                marks = ",".join("?" for _ in s_check)
+                if not conn.execute(
+                    f"select 1 from kg_node where w=? and source_id in ({marks}) limit 1",
+                    (workspace_id, *s_check),
+                ).fetchone():
+                    need_rebuild = True
+        if need_rebuild:
+            rebuild_academic_graph(conn, workspace_id, approved_only=0)
 
     target_unit = _parse_unit_num(unit_number)
     target_topic_keys = set(_topic_map(topics or []).keys())
-    seed_source_ids = set(source_ids or [])
+    seed_source_ids = [sid for sid in (source_ids or []) if sid in ready_ids]
+    seed_source_set = set(seed_source_ids)
     q_cf = (query_text or "").strip().casefold()
     q_tokens = {
         t for t in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", q_cf)
         if len(t) >= 3 and t not in _GENERIC_TOPICS
     }
+    q_tokens_all = set(re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", q_cf))
 
-    from heapq import nsmallest
+    nodes = {}
+    edges = {}
+    resolved_course_key = (course_key or "").strip()
 
-    # Build undirected adjacency list
-    adj = {}
-    for e in edges.values():
-        adj.setdefault(e["src_id"], []).append((e["dst_id"], e["rel"], e))
-        adj.setdefault(e["dst_id"], []).append((e["src_id"], e["rel"], e))
+    def load_nodes_by_ids(nids):
+        missing = [nid for nid in nids if nid and nid not in nodes]
+        if not missing or not has_kg_tables:
+            return
+        for i in range(0, len(missing), 200):
+            batch = missing[i : i + 200]
+            marks = ",".join("?" for _ in batch)
+            for r in conn.execute(
+                f"select * from kg_node where w=? and node_id in ({marks})",
+                (workspace_id, *batch),
+            ).fetchall():
+                n = _hydrate_kg_node_row(r)
+                if n["source_id"] is not None and n["source_id"] not in ready_ids:
+                    continue
+                nodes[n["node_id"]] = n
+
+    if has_kg_tables:
+        # 1. Resolve strict course_key scope from query text or seed sources
+        if not resolved_course_key:
+            handouts = conn.execute(
+                "select * from kg_node where w=? and node_type='course_handout' limit 24",
+                (workspace_id,),
+            ).fetchall()
+            h_objs = [_hydrate_kg_node_row(r) for r in handouts]
+            if h_objs and q_cf:
+                c_scores = []
+                for hn in h_objs:
+                    cname = (hn.get("meta") or {}).get("course_name") or hn.get("label") or ""
+                    ck = hn.get("course_key") or ""
+                    sig = _course_signature_tokens(cname, hn.get("label") or "", [])
+                    if ck:
+                        sig.update(t for t in ck.split("-") if len(t) >= 2)
+                    hits = len(q_tokens_all & sig)
+                    if cname and cname.casefold() in q_cf:
+                        hits += 3
+                    c_scores.append((hits, ck))
+                c_scores.sort(key=lambda item: -item[0])
+                if c_scores[0][0] > 0 and (len(c_scores) == 1 or c_scores[0][0] > c_scores[1][0]):
+                    resolved_course_key = c_scores[0][1]
+
+        if not resolved_course_key and seed_source_ids:
+            marks = ",".join("?" for _ in seed_source_ids)
+            ck_rows = conn.execute(
+                f"select distinct course_key from kg_node where w=? and course_key <> '' and source_id in ({marks})",
+                (workspace_id, *seed_source_ids),
+            ).fetchall()
+            distinct_cks = [r[0] for r in ck_rows if r[0]]
+            if len(distinct_cks) == 1:
+                resolved_course_key = distinct_cks[0]
+
+        # 2. Fetch candidate seed nodes via indexed SQL queries (never loading entire workspace)
+        candidate_seed_rows = []
+        if target_node_id:
+            candidate_seed_rows.extend(
+                conn.execute(
+                    "select * from kg_node where w=? and node_id=?",
+                    (workspace_id, target_node_id),
+                ).fetchall()
+            )
+        if seed_source_ids:
+            marks = ",".join("?" for _ in seed_source_ids)
+            candidate_seed_rows.extend(
+                conn.execute(
+                    f"select * from kg_node where w=? and source_id in ({marks}) limit 64",
+                    (workspace_id, *seed_source_ids),
+                ).fetchall()
+            )
+        if target_unit is not None:
+            if resolved_course_key:
+                candidate_seed_rows.extend(
+                    conn.execute(
+                        "select * from kg_node where w=? and unit_number=? and course_key=? limit 64",
+                        (workspace_id, target_unit, resolved_course_key),
+                    ).fetchall()
+                )
+            else:
+                candidate_seed_rows.extend(
+                    conn.execute(
+                        "select * from kg_node where w=? and unit_number=? limit 64",
+                        (workspace_id, target_unit),
+                    ).fetchall()
+                )
+        if q_cf:
+            if resolved_course_key:
+                candidate_seed_rows.extend(
+                    conn.execute(
+                        "select * from kg_node where w=? and course_key=? "
+                        "and node_type in ('pyq_question','practice_question','unit_ppt','unit','pyq_paper','practice_set') "
+                        "limit 120",
+                        (workspace_id, resolved_course_key),
+                    ).fetchall()
+                )
+            else:
+                candidate_seed_rows.extend(
+                    conn.execute(
+                        "select * from kg_node where w=? "
+                        "and node_type in ('pyq_question','practice_question','unit_ppt','unit','pyq_paper','practice_set') "
+                        "limit 120",
+                        (workspace_id,),
+                    ).fetchall()
+                )
+
+        for r in candidate_seed_rows:
+            n = _hydrate_kg_node_row(r)
+            if n["source_id"] is not None and n["source_id"] not in ready_ids:
+                continue
+            if resolved_course_key and n.get("course_key") and n["course_key"] != resolved_course_key:
+                continue
+            nodes[n["node_id"]] = n
 
     seed_scores = {}
     for nid, n in nodes.items():
         score = 0.0
+        if target_node_id and nid == target_node_id:
+            score += 8.0
         if target_unit is not None and n.get("unit_number") == target_unit:
             score += 3.0
-        if n.get("source_id") in seed_source_ids:
+        if n.get("source_id") in seed_source_set:
             score += 3.0
         if target_topic_keys:
             n_keys = set(_topic_map(n.get("topics") or []).keys())
@@ -2819,10 +3274,60 @@ def get_graph_context_for_rag(
                 tok_overlap = len(q_tokens & lbl_tokens)
                 if tok_overlap:
                     score += 1.8 * tok_overlap
+            # Match specific question labels like Q23 / Q23(a)
+            q_num = ((n.get("meta") or {}).get("question_number") or "").casefold()
+            if q_num and q_num in q_tokens_all:
+                score += 6.0
         if score > 0:
             seed_scores[nid] = score
 
-    # 1- and 2-hop graph traversal from seeds (if any academic/node seeds matched)
+    seeds = sorted(seed_scores, key=lambda nid: (-seed_scores[nid], nid))[:32]
+    adj = {}
+
+    def fetch_hop_edges(frontier_ids):
+        if not frontier_ids or not has_kg_tables:
+            return []
+        marks = ",".join("?" for _ in frontier_ids)
+        ck_sql = " and (course_key='' or course_key=?)" if resolved_course_key else ""
+        ck_params = (resolved_course_key,) if resolved_course_key else ()
+        sql = (
+            f"select * from kg_edge where w=? and rel not in ('mentions','pending_syllabus'){ck_sql} "
+            f"and (src_id in ({marks}) or dst_id in ({marks})) limit 200"
+        )
+        raw_edges = conn.execute(sql, (workspace_id, *ck_params, *frontier_ids, *frontier_ids)).fetchall()
+        hydrated = []
+        to_load = set()
+        for r in raw_edges:
+            e = _hydrate_kg_edge_row(r)
+            if e["source_id"] is not None and e["source_id"] not in ready_ids:
+                continue
+            edges[e["edge_id"]] = e
+            hydrated.append(e)
+            to_load.add(e["src_id"])
+            to_load.add(e["dst_id"])
+        load_nodes_by_ids(list(to_load))
+        out = []
+        for e in hydrated:
+            if e["src_id"] in nodes and e["dst_id"] in nodes:
+                adj.setdefault(e["src_id"], []).append((e["dst_id"], e["rel"], e))
+                adj.setdefault(e["dst_id"], []).append((e["src_id"], e["rel"], e))
+                out.append(e)
+        return out
+
+    # Bounded 2-hop indexed SQL traversal
+    if seeds:
+        hop1_edges = fetch_hop_edges(seeds)
+        hop1_nodes = sorted(
+            {
+                dst
+                for e in hop1_edges
+                for dst in (e["src_id"], e["dst_id"])
+                if dst not in seeds and dst in nodes
+            }
+        )[:32]
+        if hop1_nodes:
+            fetch_hop_edges(hop1_nodes)
+
     neighbor_records = {}
     type_priority = {
         "unit_ppt": 2.4,
@@ -2835,9 +3340,11 @@ def get_graph_context_for_rag(
         "entity": 0.4,
     }
 
-    def record_candidate(nid, base_score, rel, hop, origin_label):
+    def record_candidate(nid, base_score, rel, hop, origin_label, step_chain=None, inferred=False):
         n = nodes.get(nid)
         if not n or n.get("source_id") is None:
+            return
+        if resolved_course_key and n.get("course_key") and n["course_key"] != resolved_course_key:
             return
         matched_units = (n.get("meta") or {}).get("matched_units") or []
         if target_unit is not None:
@@ -2845,12 +3352,11 @@ def get_graph_context_for_rag(
                 return
             if n.get("unit_number") != target_unit and target_unit not in matched_units:
                 return
-        rel_bonus = 1.5 if rel in ("taught_in", "shares_topic", "prepares_for", "direct_pyq_fallback", "practiced_in") else 0.7
+        rel_bonus = 1.5 if rel in ("taught_in", "shares_topic", "tests_topic", "prepares_for", "direct_pyq_fallback", "practiced_in") else 0.7
         t_bonus = type_priority.get(n.get("node_type"), 0.5)
         n_keys = set(_topic_map(n.get("topics") or []).keys())
         topic_bonus = 2.0 * len(target_topic_keys & n_keys) if target_topic_keys else 0.0
-        # Slight boost for complementary nodes from other sources (e.g. PPT/Practice for a PYQ seed)
-        cross_source_bonus = 1.0 if n.get("source_id") not in seed_source_ids else 0.0
+        cross_source_bonus = 1.0 if n.get("source_id") not in seed_source_set else 0.0
         total = (base_score / hop) + rel_bonus + t_bonus + topic_bonus + cross_source_bonus
         prev = neighbor_records.get(nid)
         if prev is None or total > prev["score"]:
@@ -2858,23 +3364,32 @@ def get_graph_context_for_rag(
                 "node": n,
                 "relation": rel,
                 "reason": f"Connected via {rel} to {origin_label}",
+                "path_steps": list(step_chain or []),
+                "is_inferred": bool(inferred),
                 "score": round(total, 4),
             }
 
-    seeds = sorted(seed_scores, key=lambda nid: (-seed_scores[nid], nid))[:32]
     expanded = set()
     for seed_id in seeds:
         s_score = seed_scores[seed_id]
         seed_label = nodes[seed_id]["label"]
-        record_candidate(seed_id, s_score, "seed_match", 1.0, seed_label)
-        for nbr1, rel1, _ in adj.get(seed_id, []):
-            record_candidate(nbr1, s_score, rel1, 1.2, seed_label)
+        record_candidate(seed_id, s_score, "seed_match", 1.0, seed_label, [], False)
+        for nbr1, rel1, edge1 in adj.get(seed_id, []):
+            s_lbl = nodes[edge1["src_id"]]["label"]
+            d_lbl = nodes[edge1["dst_id"]]["label"]
+            inf1 = bool(edge1.get("is_inferred"))
+            step1 = [{"src": s_lbl, "rel": rel1, "dst": d_lbl, "is_inferred": inf1}]
+            record_candidate(nbr1, s_score, rel1, 1.2, seed_label, step1, inf1)
             if nbr1 in expanded:
                 continue
             expanded.add(nbr1)
-            for nbr2, rel2, _ in adj.get(nbr1, []):
+            for nbr2, rel2, edge2 in adj.get(nbr1, []):
                 if nbr2 != seed_id:
-                    record_candidate(nbr2, s_score, rel2, 2.0, nodes[nbr1]["label"])
+                    s2_lbl = nodes[edge2["src_id"]]["label"]
+                    d2_lbl = nodes[edge2["dst_id"]]["label"]
+                    inf2 = inf1 or bool(edge2.get("is_inferred"))
+                    step2 = step1 + [{"src": s2_lbl, "rel": rel2, "dst": d2_lbl, "is_inferred": inf2}]
+                    record_candidate(nbr2, s_score, rel2, 2.0, nodes[nbr1]["label"], step2, inf2)
 
     span_cols = _table_columns(conn, "span")
     extra_span = [
@@ -2905,7 +3420,6 @@ def get_graph_context_for_rag(
                 select_span + " and p.id=?", (workspace_id, approved_only, sp_id)
             ).fetchall()
         if not rows or n["node_type"] == "unit_ppt":
-            # For unit_ppt, score spans by topic overlap so the most relevant slide/section is returned
             all_src_rows = conn.execute(
                 select_span + " and p.s=? order by p.id", (workspace_id, approved_only, sid)
             )
@@ -2935,8 +3449,8 @@ def get_graph_context_for_rag(
             for nb_id, nb_rel, edge in adj.get(n["node_id"], [])[:5]:
                 nb_node = nodes.get(nb_id)
                 if nb_node:
-                    src, dst = nodes[edge["src_id"]], nodes[edge["dst_id"]]
-                    neighbor_paths.append(f"{src['label']} --[{nb_rel}]--> {dst['label']}")
+                    src_n, dst_n = nodes[edge["src_id"]], nodes[edge["dst_id"]]
+                    neighbor_paths.append(f"{src_n['label']} --[{nb_rel}]--> {dst_n['label']}")
             results.append(
                 {
                     "id": rd["id"],
@@ -2947,6 +3461,7 @@ def get_graph_context_for_rag(
                     "node_id": n["node_id"],
                     "node_label": n.get("label") or "",
                     "node_type": n["node_type"],
+                    "course_key": n.get("course_key") or "",
                     "doc_type": rd.get("doc_type") or n.get("doc_type") or "",
                     "unit_number": effective_unit,
                     "unit_title": rd.get("unit_title") or n.get("unit_title") or "",
@@ -2955,6 +3470,8 @@ def get_graph_context_for_rag(
                     "page_num": _extract_page_num(rd["loc"]),
                     "relation": rec["relation"],
                     "graph_reason": rec["reason"],
+                    "path_steps": rec.get("path_steps") or [],
+                    "is_inferred": bool(rec.get("is_inferred")),
                     "neighbor_paths": neighbor_paths,
                     "score": rec["score"],
                 }
