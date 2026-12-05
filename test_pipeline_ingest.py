@@ -190,7 +190,7 @@ class PipelineIngestTests(unittest.TestCase):
             z.writestr("ppt/charts/chart1.xml", "<c:chartSpace xmlns:c='urn:c' xmlns:a='urn:a'><a:t>Throughput</a:t><c:v>95</c:v></c:chartSpace>")
             z.writestr("ppt/notesSlides/notesSlide1.xml", "<notes><p><t>Focus on congestion avoidance phase.</t></p></notes>")
 
-        with patch.object(ingest, "ocr", return_value="CWND Slow Start Threshold") as mock_ocr:
+        with patch.dict(os.environ, {"FOLIO_USE_LITEPARSE": "0"}), patch.object(ingest, "ocr", return_value="CWND Slow Start Threshold") as mock_ocr:
             parsed = ingest.parse_document("Unit3_Slides.pptx", buf.getvalue(), [])
         self.assertEqual(mock_ocr.call_count, 1)
         self.assertEqual(parsed["parser_used"], "pptx-local+ocr")

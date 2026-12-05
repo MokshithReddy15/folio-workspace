@@ -301,13 +301,27 @@ class CourseIngestTests(unittest.TestCase):
             self.assertEqual(meta["coverage"]["unit_count"], len(units))
 
     def test_ocr_diagnostics_two_column_missing_equations_and_windows_folders(self):
+        import tempfile
         import app
         import launch_folio
 
         diag = ingest.ocr_diagnostics()
-        self.assertIn(diag["active_engine"], ("tesseract", "windows_ocr", "none"))
+        self.assertIn(diag["active_engine"], ("liteparse-ocria-nano", "tesseract", "windows_ocr", "none"))
         self.assertIn("tesseract_available", diag)
         self.assertIn("windows_ocr_available", diag)
+        self.assertIn("ocria_nano_available", diag)
+
+        # Windows LOCALAPPDATA cache path detects pulled ocria-nano weights
+        with tempfile.TemporaryDirectory() as fake_local:
+            model_dir = Path(fake_local) / "liteparse" / "models" / "ocria-nano"
+            model_dir.mkdir(parents=True)
+            (model_dir / "weights.onnx").write_bytes(b"ok")
+
+            class StubLiteParseMod:
+                __file__ = "stub_liteparse.py"
+
+            with patch.dict(os.environ, {"LOCALAPPDATA": fake_local, "FOLIO_ALLOW_MODEL_DOWNLOAD": "0"}):
+                self.assertTrue(ingest._ocria_nano_available(StubLiteParseMod, force=False))
 
         # HTTP /api/ocr/diagnostics and cross-platform launcher --diagnostics
         client = app.app.test_client()
